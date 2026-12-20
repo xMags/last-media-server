@@ -1,0 +1,386 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { and, eq, inArray, isNotNull, isNull, lt, ne, notExists, or, sql } from 'drizzle-orm'
+import { newPublicId } from '../auth/tokens.js'
+import type { Db } from '../db/client.js'
+import { episodes, libraries, libraryFolders, mediaFiles, subtitles, titles } from '../db/schema.js'
+import type { Logger } from '../log.js'
+import { pickCandidate } from '../metadata/cinemeta.js'
+import type { MetaDetail, MetadataProvider } from '../metadata/provider.js'
+import {
+  SUBTITLE_EXTENSIONS,
+  VIDEO_EXTENSIONS,
+  matchKey,
+  normalizeTitle,
+  parseEpisode,
+  parseMovie,
+  parseSubtitleTags,
+} from './parse.js'
+import type { Prober } from './probe.js'
+import { walkFiles } from './walk.js'
+
+export const NO_MATCH = 'No match found'
+const RECHECK_MS = 7 * 24 * 60 * 60 * 1000
+
+type LibraryRow = typeof libraries.$inferSelect
+type TitleType = 'movie' | 'show'
+
+export interface ScanProgress {
+  libraryId: string
+  libraryName: string
+  phase: 'files' | 'metadata'
+  done: number
+  total: number | null
+  startedAt: string
+}
+
+/** Extra work a library kind does during a scan (music adds its own in a later step). */
+export interface KindScanner {
+  /** Called for every file that is not a video or subtitle. */
+  onFile?(lib: LibraryRow, file: string, gen: number): Promise<void>
+  /** Called after the walk finished cleanly. */
+  finish?(lib: LibraryRow, gen: number, okFolders: string[]): Promise<void>
+}
+
+export interface ScannerDeps {
+  db: Db
+  log: Logger
+  prober: Prober
+  metadata: MetadataProvider
+  now: () => Date
+  music?: KindScanner
+}
+
+interface DirEntry {
+  videos: Array<{ base: string; fileId: number }>
+  subs: string[]
+}
+
+/**
+ * Scans one library at a time, in the order asked. Scans run in the
+ * background; every database write is a single synchronous statement, so
+ * requests served while a scan runs see consistent rows.
+ */
+export class Scanner {
+  private queue: number[] = []
+  private running: { libraryId: number; abort: AbortController; progress: ScanProgress } | null = null
+  private idle: Promise<void> = Promise.resolve()
+
+  constructor(private readonly deps: ScannerDeps) {}
+
+  progress(): { running: ScanProgress | null; queued: string[] } {
+    const { db } = this.deps
+    const queued = this.queue.length
+      ? db.select({ publicId: libraries.publicId }).from(libraries).where(inArray(libraries.id, this.queue)).all().map((r) => r.publicId)
+      : []
+    return { running: this.running ? { ...this.running.progress } : null, queued }
+  }
+
+  isBusy(libraryId: number): boolean {
+    return this.running?.libraryId === libraryId || this.queue.includes(libraryId)
+  }
+
+  enqueue(libraryId: number): void {
+    if (this.isBusy(libraryId)) return
+    this.queue.push(libraryId)
+    if (!this.running) this.idle = this.pump()
+  }
+
+  /** Stops a running scan or removes a queued one. A stopped scan removes nothing. */
+  stop(libraryId: number): void {
+    this.queue = this.queue.filter((id) => id !== libraryId)
+    if (this.running?.libraryId === libraryId) this.running.abort.abort()
+  }
+
+  /** Resolves when the queue is empty. */
+  async whenIdle(): Promise<void> {
+    while (this.running || this.queue.length) await this.idle
+  }
+
+  private async pump(): Promise<void> {
+    while (this.queue.length) {
+      const libraryId = this.queue.shift()!
+      const lib = this.deps.db.select().from(libraries).where(eq(libraries.id, libraryId)).get()
+      if (!lib) continue
+      const abort = new AbortController()
+      this.running = {
+        libraryId,
+        abort,
+        progress: { libraryId: lib.publicId, libraryName: lib.name, phase: 'files', done: 0, total: null, startedAt: this.deps.now().toISOString() },
+      }
+      try {
+        await this.scanLibrary(lib, abort.signal)
+      } catch (err) {
+        this.deps.log.error('Scan failed', { library: lib.name, error: (err as Error).stack ?? String(err) })
+        this.deps.db.update(libraries).set({ lastScanError: 'The scan stopped with an error. See the server log.' }).where(eq(libraries.id, lib.id)).run()
+      } finally {
+        this.running = null
+      }
+    }
+  }
+
+  private async scanLibrary(lib: LibraryRow, signal: AbortSignal): Promise<void> {
+    const { db, log } = this.deps
+    const gen = Date.now()
+    const folders = db.select().from(libraryFolders).where(eq(libraryFolders.libraryId, lib.id)).all()
+    const okFolders: string[] = []
+    const missing: string[] = []
+    const dirs = new Map<string, DirEntry>()
+    const progress = this.running!.progress
+    log.info('Scan started', { library: lib.name })
+
+    for (const folder of folders) {
+      const ok = await fs.stat(folder.path).then((s) => s.isDirectory(), () => false)
+      if (!ok) {
+        missing.push(folder.path)
+        continue
+      }
+      try {
+        for await (const file of walkFiles(folder.path, signal)) {
+          if (signal.aborted) break
+          const ext = path.extname(file).toLowerCase()
+          if (lib.kind !== 'music' && VIDEO_EXTENSIONS.has(ext)) {
+            const fileId = await this.scanVideo(lib, folder.path, file, gen)
+            if (fileId !== null) dirEntry(dirs, path.dirname(file)).videos.push({ base: path.parse(file).name, fileId })
+          } else if (lib.kind !== 'music' && SUBTITLE_EXTENSIONS.has(ext)) {
+            dirEntry(dirs, path.dirname(file)).subs.push(file)
+          } else if (lib.kind === 'music') {
+            await this.deps.music?.onFile?.(lib, file, gen)
+          }
+          progress.done += 1
+        }
+        okFolders.push(folder.path)
+      } catch (err) {
+        log.warn('Folder could not be read', { folder: folder.path, error: (err as Error).message })
+        missing.push(folder.path)
+      }
+    }
+
+    if (signal.aborted) {
+      log.info('Scan stopped', { library: lib.name })
+      return
+    }
+
+    this.attachSubtitles(dirs, gen)
+    this.removeGone(lib, gen, okFolders, folders.map((f) => f.path))
+    if (lib.kind === 'music') await this.deps.music?.finish?.(lib, gen, okFolders)
+    else {
+      progress.phase = 'metadata'
+      progress.done = 0
+      progress.total = null
+      await this.fetchMetadata(lib, signal)
+      this.refreshStatuses(lib.id)
+    }
+
+    db.update(libraries)
+      .set({
+        lastScanAt: this.deps.now(),
+        lastScanError: missing.length ? `Folder missing: ${missing.join(', ')}` : null,
+      })
+      .where(eq(libraries.id, lib.id))
+      .run()
+    log.info('Scan finished', { library: lib.name, missingFolders: missing.length })
+  }
+
+  /** Adds or updates one video file. Returns its row id, or null if it vanished mid-scan. */
+  private async scanVideo(lib: LibraryRow, folderRoot: string, file: string, gen: number): Promise<number | null> {
+    const { db } = this.deps
+    const st = await fs.stat(file).catch(() => null)
+    if (!st) return null
+    const existing = db.select().from(mediaFiles).where(eq(mediaFiles.path, file)).get()
+    const unchanged = existing && existing.libraryId === lib.id && existing.size === st.size && existing.mtimeMs === Math.floor(st.mtimeMs)
+    if (unchanged) {
+      db.update(mediaFiles).set({ seenAt: gen }).where(eq(mediaFiles.id, existing.id)).run()
+      return existing.id
+    }
+
+    const probe = await this.deps.prober(file)
+    const match = this.matchVideo(lib, folderRoot, file)
+    const values = {
+      libraryId: lib.id,
+      size: st.size,
+      mtimeMs: Math.floor(st.mtimeMs),
+      titleId: match.titleId,
+      season: match.season,
+      episode: match.episode,
+      episodeEnd: match.episodeEnd,
+      status: match.problem ? ('unmatched' as const) : ('matched' as const),
+      problem: match.problem,
+      manual: false,
+      probe: probe ? JSON.stringify(probe) : null,
+      seenAt: gen,
+    }
+    if (existing) {
+      // A changed file is matched again from its name; an earlier hand-made fix no longer applies.
+      const status = existing.status === 'ignored' ? ('ignored' as const) : values.status
+      db.update(mediaFiles).set({ ...values, status }).where(eq(mediaFiles.id, existing.id)).run()
+      return existing.id
+    }
+    const row = db
+      .insert(mediaFiles)
+      .values({ ...values, publicId: newPublicId(), path: file, addedAt: this.deps.now() })
+      .returning({ id: mediaFiles.id })
+      .get()
+    return row.id
+  }
+
+  private matchVideo(lib: LibraryRow, folderRoot: string, file: string) {
+    const none = { titleId: null, season: null, episode: null, episodeEnd: null }
+    if (lib.kind === 'movies') {
+      const g = parseMovie(file)
+      if (!g.title) return { ...none, problem: 'Title not recognised' }
+      return { ...none, titleId: this.findOrCreateTitle(lib.id, 'movie', g.title, g.year), problem: null }
+    }
+    const g = parseEpisode(path.relative(folderRoot, file))
+    if (!g.show) return { ...none, problem: 'Title not recognised' }
+    const titleId = this.findOrCreateTitle(lib.id, 'show', g.show, g.year)
+    if (g.episode === null) return { ...none, titleId, problem: 'Episode number missing' }
+    return { titleId, season: g.season ?? 1, episode: g.episode, episodeEnd: g.episodeEnd ?? g.episode, problem: null }
+  }
+
+  findOrCreateTitle(libraryId: number, type: TitleType, name: string, year: number | null): number {
+    const { db } = this.deps
+    const key = matchKey(name, year)
+    const found = db
+      .select({ id: titles.id })
+      .from(titles)
+      .where(and(eq(titles.libraryId, libraryId), eq(titles.type, type), eq(titles.matchKey, key)))
+      .get()
+    if (found) return found.id
+    return db
+      .insert(titles)
+      .values({ publicId: newPublicId(), libraryId, type, matchKey: key, name, year, addedAt: this.deps.now() })
+      .returning({ id: titles.id })
+      .get().id
+  }
+
+  /** Links sidecar subtitles to the video whose name they start with (the longest such name wins). */
+  private attachSubtitles(dirs: Map<string, DirEntry>, gen: number): void {
+    const { db } = this.deps
+    for (const { videos, subs } of dirs.values()) {
+      if (!videos.length) continue
+      const byLength = [...videos].sort((a, b) => b.base.length - a.base.length)
+      for (const sub of subs) {
+        for (const v of byLength) {
+          const tags = parseSubtitleTags(v.base, sub)
+          if (!tags) continue
+          const format = path.extname(sub).slice(1).toLowerCase() as 'srt' | 'vtt' | 'ass' | 'ssa'
+          db.insert(subtitles)
+            .values({ publicId: newPublicId(), mediaFileId: v.fileId, path: sub, lang: tags.lang, format, forced: tags.forced, seenAt: gen })
+            .onConflictDoUpdate({ target: subtitles.path, set: { mediaFileId: v.fileId, lang: tags.lang, format, forced: tags.forced, seenAt: gen } })
+            .run()
+          break
+        }
+      }
+    }
+  }
+
+  /**
+   * Removes rows for files that are gone, but only under folders that were read
+   * completely: an unplugged drive must not empty the library.
+   */
+  private removeGone(lib: LibraryRow, gen: number, okFolders: string[], allFolders: string[]): void {
+    const { db } = this.deps
+    const rows = db
+      .select({ id: mediaFiles.id, path: mediaFiles.path, seenAt: mediaFiles.seenAt })
+      .from(mediaFiles)
+      .where(eq(mediaFiles.libraryId, lib.id))
+      .all()
+    const under = (p: string, roots: string[]) => roots.some((r) => p.startsWith(r.endsWith(path.sep) ? r : r + path.sep))
+    const gone = rows.filter((r) => (r.seenAt < gen && under(r.path, okFolders)) || !under(r.path, allFolders)).map((r) => r.id)
+    for (let i = 0; i < gone.length; i += 500) {
+      db.delete(mediaFiles).where(inArray(mediaFiles.id, gone.slice(i, i + 500))).run()
+    }
+    // Subtitles that disappeared next to a video that is still there.
+    const fileIds = db.select({ id: mediaFiles.id }).from(mediaFiles).where(eq(mediaFiles.libraryId, lib.id))
+    db.delete(subtitles).where(and(inArray(subtitles.mediaFileId, fileIds), lt(subtitles.seenAt, gen))).run()
+    // Titles with no files left.
+    db.delete(titles)
+      .where(and(eq(titles.libraryId, lib.id), notExists(db.select({ x: sql`1` }).from(mediaFiles).where(eq(mediaFiles.titleId, titles.id)))))
+      .run()
+  }
+
+  private async fetchMetadata(lib: LibraryRow, signal: AbortSignal): Promise<void> {
+    const { db } = this.deps
+    const cutoff = new Date(this.deps.now().getTime() - RECHECK_MS)
+    const due = db
+      .select()
+      .from(titles)
+      .where(
+        and(
+          eq(titles.libraryId, lib.id),
+          or(isNull(titles.metaCheckedAt), and(lt(titles.metaCheckedAt, cutoff), or(eq(titles.type, 'show'), isNull(titles.imdbId)))),
+        ),
+      )
+      .all()
+    const progress = this.running!.progress
+    progress.total = due.length
+    for (const t of due) {
+      if (signal.aborted) return
+      let detail: MetaDetail | null = null
+      if (t.imdbId) {
+        detail = await this.deps.metadata.get(t.type, t.imdbId)
+      } else if (!t.manual) {
+        const candidates = await this.deps.metadata.search(t.type, t.name)
+        const pick = pickCandidate(candidates, normalizeTitle(t.name), t.year, normalizeTitle)
+        if (pick) detail = await this.deps.metadata.get(t.type, pick.imdbId)
+      }
+      if (detail) this.applyDetail(t.id, detail, t.manual)
+      db.update(titles).set({ metaCheckedAt: this.deps.now() }).where(eq(titles.id, t.id)).run()
+      progress.done += 1
+    }
+  }
+
+  /** Stores looked-up details on a title and replaces its episode list. */
+  applyDetail(titleId: number, d: MetaDetail, keepName = false): void {
+    const { db } = this.deps
+    db.transaction((tx) => {
+      tx.update(titles)
+        .set({
+          imdbId: d.imdbId,
+          ...(keepName ? {} : { name: d.name }),
+          year: d.year,
+          overview: d.overview,
+          poster: d.poster,
+          background: d.background,
+          genres: JSON.stringify(d.genres),
+          releaseInfo: d.releaseInfo,
+        })
+        .where(eq(titles.id, titleId))
+        .run()
+      if (d.episodes.length) {
+        tx.delete(episodes).where(eq(episodes.titleId, titleId)).run()
+        for (let i = 0; i < d.episodes.length; i += 200) {
+          tx.insert(episodes)
+            .values(d.episodes.slice(i, i + 200).map((e) => ({ titleId, ...e })))
+            .onConflictDoNothing()
+            .run()
+        }
+      }
+    })
+  }
+
+  /** Files of titles without a match need attention; files whose title got one no longer do. */
+  refreshStatuses(libraryId: number): void {
+    const { db } = this.deps
+    const withImdb = db.select({ id: titles.id }).from(titles).where(isNotNull(titles.imdbId))
+    const withoutImdb = db.select({ id: titles.id }).from(titles).where(isNull(titles.imdbId))
+    db.update(mediaFiles)
+      .set({ status: 'matched', problem: null })
+      .where(and(eq(mediaFiles.libraryId, libraryId), ne(mediaFiles.status, 'ignored'), eq(mediaFiles.problem, NO_MATCH), inArray(mediaFiles.titleId, withImdb)))
+      .run()
+    db.update(mediaFiles)
+      .set({ status: 'unmatched', problem: NO_MATCH })
+      .where(and(eq(mediaFiles.libraryId, libraryId), ne(mediaFiles.status, 'ignored'), isNull(mediaFiles.problem), inArray(mediaFiles.titleId, withoutImdb)))
+      .run()
+  }
+}
+
+function dirEntry(map: Map<string, DirEntry>, dir: string): DirEntry {
+  let e = map.get(dir)
+  if (!e) {
+    e = { videos: [], subs: [] }
+    map.set(dir, e)
+  }
+  return e
+}

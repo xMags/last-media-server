@@ -8,6 +8,10 @@ import { SetupCode } from './auth/setupCode.js'
 import { loadEnv } from './config/env.js'
 import type { AppDeps } from './context.js'
 import { openDb } from './db/client.js'
+import { createFfprobe } from './library/probe.js'
+import { Scanner } from './library/scanner.js'
+import { ScanScheduler } from './library/scheduler.js'
+import { createCinemeta } from './metadata/cinemeta.js'
 import { createLogger } from './log.js'
 import { VERSION } from './version.js'
 
@@ -18,14 +22,21 @@ function main(): void {
 
   const database = openDb(path.join(env.configDir, 'lms.db'))
   const secret = loadOrCreateSecret(env.configDir)
+  const now = () => new Date()
+  const metadata = createCinemeta(log)
+  const scanner = new Scanner({ db: database.db, log, prober: createFfprobe(), metadata, now })
   const deps: AppDeps = {
     db: database.db,
     env,
     secret,
     setupCode: new SetupCode(null),
     log,
-    now: () => new Date(),
+    now,
+    scanner,
+    metadata,
+    onConfigChanged: () => scheduler.refresh(),
   }
+  const scheduler = new ScanScheduler(database.db, scanner, log, now)
 
   if (!ownerExists(deps)) {
     deps.setupCode = new SetupCode()
@@ -42,6 +53,7 @@ function main(): void {
   }
 
   const app = createApp(deps)
+  scheduler.start()
   const server = serve({ fetch: app.fetch, hostname: env.host, port: env.port }, (info) => {
     log.info('Listening', { version: VERSION, address: `${info.address}:${info.port}`, config: env.configDir })
   })
@@ -51,6 +63,7 @@ function main(): void {
     if (stopping) return
     stopping = true
     log.info('Shutting down', { signal })
+    scheduler.stop()
     server.close(() => {
       database.close()
       process.exit(0)

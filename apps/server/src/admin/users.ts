@@ -1,40 +1,40 @@
-import { count, eq } from 'drizzle-orm'
+import { count, eq, inArray } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { newPublicId } from '../auth/tokens.js'
 import type { AppDeps, AppEnv } from '../context.js'
-import { isUniqueViolation } from '../db/client.js'
-import { accessKeys, users } from '../db/schema.js'
+import { type Db, isUniqueViolation } from '../db/client.js'
+import { accessKeys, libraries, userLibraries, users } from '../db/schema.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
 import { requireOwner } from './middleware.js'
 
 const Name = z.string().trim().min(1).max(64)
+/** Library public ids; used when `allLibraries` is false. */
+const LibraryIds = z.array(z.string().min(1).max(64)).max(200)
 
 const CreateBody = z.object({
   name: Name,
   allLibraries: z.boolean().default(true),
+  libraryIds: LibraryIds.default([]),
 })
 
 const UpdateBody = z
-  .object({ name: Name.optional(), allLibraries: z.boolean().optional() })
-  .refine((b) => b.name !== undefined || b.allLibraries !== undefined, { message: 'Nothing to change.' })
+  .object({ name: Name.optional(), allLibraries: z.boolean().optional(), libraryIds: LibraryIds.optional() })
+  .refine((b) => b.name !== undefined || b.allLibraries !== undefined || b.libraryIds !== undefined, { message: 'Nothing to change.' })
 
 type UserRow = typeof users.$inferSelect
 
-function toDto(u: UserRow, keyCount: number) {
-  return {
-    id: u.publicId,
-    name: u.name,
-    role: u.role,
-    allLibraries: u.allLibraries,
-    keyCount,
-    createdAt: u.createdAt.toISOString(),
-    lastActiveAt: u.lastActiveAt?.toISOString() ?? null,
-  }
-}
-
 const nameTaken = () => new ApiError(409, 'name_taken', 'Someone already has that name.')
+
+/** Turns library public ids into row ids, refusing unknown ones. */
+function resolveLibraryIds(db: Db, publicIds: string[]): number[] {
+  if (!publicIds.length) return []
+  const unique = [...new Set(publicIds)]
+  const rows = db.select({ id: libraries.id }).from(libraries).where(inArray(libraries.publicId, unique)).all()
+  if (rows.length !== unique.length) throw new ApiError(400, 'unknown_library', 'One of those libraries no longer exists.')
+  return rows.map((r) => r.id)
+}
 
 export function userRoutes(deps: AppDeps) {
   const { db } = deps
@@ -47,29 +47,45 @@ export function userRoutes(deps: AppDeps) {
     return u
   }
 
-  const keyCountOf = (userId: number) =>
-    db.select({ n: count() }).from(accessKeys).where(eq(accessKeys.userId, userId)).get()?.n ?? 0
+  const toDto = (u: UserRow) => {
+    const keyCount = db.select({ n: count() }).from(accessKeys).where(eq(accessKeys.userId, u.id)).get()?.n ?? 0
+    const libs = u.allLibraries
+      ? []
+      : db
+          .select({ id: libraries.publicId })
+          .from(userLibraries)
+          .innerJoin(libraries, eq(libraries.id, userLibraries.libraryId))
+          .where(eq(userLibraries.userId, u.id))
+          .all()
+          .map((r) => r.id)
+    return {
+      id: u.publicId,
+      name: u.name,
+      role: u.role,
+      allLibraries: u.allLibraries,
+      libraryIds: libs,
+      keyCount,
+      createdAt: u.createdAt.toISOString(),
+      lastActiveAt: u.lastActiveAt?.toISOString() ?? null,
+    }
+  }
 
-  app.get('/', (c) => {
-    const rows = db
-      .select({ user: users, keyCount: count(accessKeys.id) })
-      .from(users)
-      .leftJoin(accessKeys, eq(accessKeys.userId, users.id))
-      .groupBy(users.id)
-      .orderBy(users.createdAt)
-      .all()
-    return c.json(rows.map((r) => toDto(r.user, r.keyCount)))
-  })
+  app.get('/', (c) => c.json(db.select().from(users).orderBy(users.createdAt).all().map(toDto)))
 
   app.post('/', async (c) => {
     const body = await readJson(c, CreateBody)
+    const libIds = resolveLibraryIds(db, body.libraryIds)
     try {
-      const u = db
-        .insert(users)
-        .values({ publicId: newPublicId(), name: body.name, role: 'member', allLibraries: body.allLibraries, createdAt: deps.now() })
-        .returning()
-        .get()
-      return c.json(toDto(u, 0), 201)
+      const u = db.transaction((tx) => {
+        const row = tx
+          .insert(users)
+          .values({ publicId: newPublicId(), name: body.name, role: 'member', allLibraries: body.allLibraries, createdAt: deps.now() })
+          .returning()
+          .get()
+        if (libIds.length) tx.insert(userLibraries).values(libIds.map((libraryId) => ({ userId: row.id, libraryId }))).run()
+        return row
+      })
+      return c.json(toDto(u), 201)
     } catch (err) {
       if (isUniqueViolation(err)) throw nameTaken()
       throw err
@@ -79,18 +95,29 @@ export function userRoutes(deps: AppDeps) {
   app.patch('/:id', async (c) => {
     const body = await readJson(c, UpdateBody)
     const u = findUser(c.req.param('id'))
-    if (u.role === 'owner' && body.allLibraries === false) {
+    if (u.role === 'owner' && (body.allLibraries === false || body.libraryIds !== undefined)) {
       throw new ApiError(400, 'owner_sees_all', 'The owner always sees every library.')
     }
+    const libIds = body.libraryIds ? resolveLibraryIds(db, body.libraryIds) : null
     try {
-      const updated = db
-        .update(users)
-        .set({ ...(body.name !== undefined && { name: body.name }), ...(body.allLibraries !== undefined && { allLibraries: body.allLibraries }) })
-        .where(eq(users.id, u.id))
-        .returning()
-        .get()
+      const updated = db.transaction((tx) => {
+        const row = tx
+          .update(users)
+          .set({
+            ...(body.name !== undefined && { name: body.name }),
+            ...(body.allLibraries !== undefined && { allLibraries: body.allLibraries }),
+          })
+          .where(eq(users.id, u.id))
+          .returning()
+          .get()
+        if (libIds) {
+          tx.delete(userLibraries).where(eq(userLibraries.userId, u.id)).run()
+          if (libIds.length) tx.insert(userLibraries).values(libIds.map((libraryId) => ({ userId: u.id, libraryId }))).run()
+        }
+        return row
+      })
       if (!updated) throw new ApiError(404, 'not_found', "That user doesn't exist.")
-      return c.json(toDto(updated, keyCountOf(u.id)))
+      return c.json(toDto(updated))
     } catch (err) {
       if (isUniqueViolation(err)) throw nameTaken()
       throw err
@@ -100,7 +127,7 @@ export function userRoutes(deps: AppDeps) {
   app.delete('/:id', (c) => {
     const u = findUser(c.req.param('id'))
     if (u.role === 'owner') throw new ApiError(400, 'cannot_remove_owner', "The owner can't be removed.")
-    // Keys and sessions go with the user (ON DELETE CASCADE).
+    // Keys, sessions and library grants go with the user (ON DELETE CASCADE).
     db.delete(users).where(eq(users.id, u.id)).run()
     return c.body(null, 204)
   })

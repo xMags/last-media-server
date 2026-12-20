@@ -1,0 +1,48 @@
+import { eq } from 'drizzle-orm'
+import { Hono } from 'hono'
+import { canSeeLibrary, keyByPublicId } from '../auth/access.js'
+import type { AppDeps } from '../context.js'
+import { mediaFiles, subtitles } from '../db/schema.js'
+import { ApiError } from '../http/errors.js'
+import { serveFile } from './range.js'
+import { type SignedKind, verifyLinkToken } from './signing.js'
+
+/**
+ * Signed file links: `/media/<kind>/<publicId>/<keyId>.<signature>/<filename>`.
+ * The trailing file name is for players that look at extensions; it is ignored.
+ * Every request re-checks that the key exists and still sees the library.
+ */
+export function mediaRoutes(deps: AppDeps) {
+  const app = new Hono()
+  const denied = () => new ApiError(403, 'link_invalid', 'This link is no longer valid.')
+
+  const authorise = (kind: SignedKind, id: string, token: string, libraryId: number) => {
+    const keyPublicId = verifyLinkToken(deps.secret, kind, id, token)
+    if (!keyPublicId) throw denied()
+    const found = keyByPublicId(deps.db, keyPublicId)
+    if (!found || !canSeeLibrary(deps.db, found.user, libraryId)) throw denied()
+  }
+
+  app.on(['GET', 'HEAD'], '/f/:id/:token/:name', async (c) => {
+    const id = c.req.param('id')
+    const file = deps.db.select({ path: mediaFiles.path, libraryId: mediaFiles.libraryId }).from(mediaFiles).where(eq(mediaFiles.publicId, id)).get()
+    if (!file) throw denied()
+    authorise('f', id, c.req.param('token'), file.libraryId)
+    return serveFile(file.path, { method: c.req.method, range: c.req.header('range') })
+  })
+
+  app.on(['GET', 'HEAD'], '/s/:id/:token/:name', async (c) => {
+    const id = c.req.param('id')
+    const sub = deps.db
+      .select({ path: subtitles.path, libraryId: mediaFiles.libraryId })
+      .from(subtitles)
+      .innerJoin(mediaFiles, eq(mediaFiles.id, subtitles.mediaFileId))
+      .where(eq(subtitles.publicId, id))
+      .get()
+    if (!sub) throw denied()
+    authorise('s', id, c.req.param('token'), sub.libraryId)
+    return serveFile(sub.path, { method: c.req.method, range: c.req.header('range') }, { 'access-control-allow-origin': '*' })
+  })
+
+  return app
+}

@@ -4,7 +4,9 @@ import type { SetupCode } from './auth/setupCode.js'
 import type { UserRow } from './auth/sessions.js'
 import type { Env } from './config/env.js'
 import type { Db } from './db/client.js'
+import type { Scanner } from './library/scanner.js'
 import type { Logger } from './log.js'
+import type { MetadataProvider } from './metadata/provider.js'
 
 /** Everything the HTTP layer needs, passed in explicitly so tests can build their own. */
 export interface AppDeps {
@@ -14,6 +16,10 @@ export interface AppDeps {
   setupCode: SetupCode
   log: Logger
   now: () => Date
+  scanner: Scanner
+  metadata: MetadataProvider
+  /** Called after libraries or settings change, so folder watching can follow. */
+  onConfigChanged: () => void
 }
 
 export interface AppEnv {

@@ -65,6 +65,150 @@ export const accessKeys = sqliteTable(
   (t) => [index('access_keys_user').on(t.userId)],
 )
 
+export const LIBRARY_KINDS = ['movies', 'shows', 'music'] as const
+export type LibraryKind = (typeof LIBRARY_KINDS)[number]
+
+export const libraries = sqliteTable('libraries', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  publicId: text('public_id').notNull().unique(),
+  name: text('name').notNull(),
+  kind: text('kind', { enum: LIBRARY_KINDS }).notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  lastScanAt: integer('last_scan_at', { mode: 'timestamp_ms' }),
+  /** Last scan problem shown to the owner (e.g. a folder that went missing), or null. */
+  lastScanError: text('last_scan_error'),
+})
+
+export const libraryFolders = sqliteTable(
+  'library_folders',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    libraryId: integer('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'cascade' }),
+    /** Absolute, resolved path inside the media root. */
+    path: text('path').notNull(),
+  },
+  (t) => [uniqueIndex('library_folders_unique').on(t.libraryId, t.path)],
+)
+
+/** Libraries a member may see when `users.all_libraries` is false. */
+export const userLibraries = sqliteTable(
+  'user_libraries',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    libraryId: integer('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'cascade' }),
+  },
+  (t) => [uniqueIndex('user_libraries_pk').on(t.userId, t.libraryId)],
+)
+
+/** A film or a show, as one library knows it. */
+export const titles = sqliteTable(
+  'titles',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    publicId: text('public_id').notNull().unique(),
+    libraryId: integer('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'cascade' }),
+    type: text('type', { enum: ['movie', 'show'] }).notNull(),
+    /** Normalised title + year from file names; how files find their title on rescans. */
+    matchKey: text('match_key').notNull(),
+    name: text('name').notNull(),
+    year: integer('year'),
+    imdbId: text('imdb_id'),
+    overview: text('overview'),
+    poster: text('poster'),
+    background: text('background'),
+    /** JSON array of strings. */
+    genres: text('genres'),
+    releaseInfo: text('release_info'),
+    addedAt: integer('added_at', { mode: 'timestamp_ms' }).notNull(),
+    /** When metadata was last looked up (found or not); null means not yet tried. */
+    metaCheckedAt: integer('meta_checked_at', { mode: 'timestamp_ms' }),
+    /** Set when the owner picked the match by hand; lookups never replace it. */
+    manual: integer('manual', { mode: 'boolean' }).notNull().default(false),
+  },
+  (t) => [
+    uniqueIndex('titles_match').on(t.libraryId, t.type, t.matchKey),
+    index('titles_imdb').on(t.imdbId),
+  ],
+)
+
+export const episodes = sqliteTable(
+  'episodes',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    titleId: integer('title_id')
+      .notNull()
+      .references(() => titles.id, { onDelete: 'cascade' }),
+    season: integer('season').notNull(),
+    episode: integer('episode').notNull(),
+    name: text('name'),
+    overview: text('overview'),
+    thumbnail: text('thumbnail'),
+    released: text('released'),
+  },
+  (t) => [uniqueIndex('episodes_unique').on(t.titleId, t.season, t.episode)],
+)
+
+export const FILE_STATUSES = ['matched', 'unmatched', 'ignored'] as const
+
+export const mediaFiles = sqliteTable(
+  'media_files',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    publicId: text('public_id').notNull().unique(),
+    libraryId: integer('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'cascade' }),
+    path: text('path').notNull(),
+    size: integer('size').notNull(),
+    mtimeMs: integer('mtime_ms').notNull(),
+    titleId: integer('title_id').references(() => titles.id, { onDelete: 'set null' }),
+    season: integer('season'),
+    episode: integer('episode'),
+    /** Last episode in a multi-episode file (S01E01E02), else equal to `episode`. */
+    episodeEnd: integer('episode_end'),
+    status: text('status', { enum: FILE_STATUSES }).notNull(),
+    problem: text('problem'),
+    /** The owner fixed this file's match by hand; rescans keep it while the file is unchanged. */
+    manual: integer('manual', { mode: 'boolean' }).notNull().default(false),
+    /** JSON from ffprobe, see library/probe.ts. */
+    probe: text('probe'),
+    addedAt: integer('added_at', { mode: 'timestamp_ms' }).notNull(),
+    /** Scan generation that last saw the file; older ones are gone from disk. */
+    seenAt: integer('seen_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('media_files_path').on(t.path),
+    index('media_files_title').on(t.titleId),
+    index('media_files_library').on(t.libraryId, t.status),
+  ],
+)
+
+export const subtitles = sqliteTable(
+  'subtitles',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    publicId: text('public_id').notNull().unique(),
+    mediaFileId: integer('media_file_id')
+      .notNull()
+      .references(() => mediaFiles.id, { onDelete: 'cascade' }),
+    path: text('path').notNull(),
+    /** ISO 639-2 code (eng, ger, ...), or 'und'. */
+    lang: text('lang').notNull(),
+    format: text('format', { enum: ['srt', 'vtt', 'ass', 'ssa'] }).notNull(),
+    forced: integer('forced', { mode: 'boolean' }).notNull().default(false),
+    seenAt: integer('seen_at').notNull(),
+  },
+  (t) => [uniqueIndex('subtitles_path').on(t.path), index('subtitles_file').on(t.mediaFileId)],
+)
+
 export const settings = sqliteTable('settings', {
   key: text('key').primaryKey(),
   /** JSON-encoded value. */

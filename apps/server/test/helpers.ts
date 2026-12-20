@@ -7,7 +7,10 @@ import { SetupCode } from '../src/auth/setupCode.js'
 import type { Env } from '../src/config/env.js'
 import type { AppDeps } from '../src/context.js'
 import { openDb } from '../src/db/client.js'
+import type { Prober } from '../src/library/probe.js'
+import { Scanner } from '../src/library/scanner.js'
 import { silentLogger } from '../src/log.js'
+import { type MetadataProvider, noMetadata } from '../src/metadata/provider.js'
 
 const cleanups: Array<() => void> = []
 afterEach(() => {
@@ -19,21 +22,29 @@ export const SETUP_CODE = 'ABCD2345'
 /** Test responses: JSON bodies are loosely typed, the assertions check their shape. */
 export type TestResponse = Omit<Response, 'json'> & { json(): Promise<any> }
 
-export function makeServer(opts: { now?: () => Date } = {}) {
+export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lms-test-'))
+  const mediaRoot = path.join(dir, 'media')
+  fs.mkdirSync(mediaRoot)
   const database = openDb(path.join(dir, 'lms.db'))
+  const now = opts.now ?? (() => new Date())
+  const metadata = opts.metadata ?? noMetadata
+  const scanner = new Scanner({ db: database.db, log: silentLogger, prober: opts.prober ?? (async () => null), metadata, now })
   cleanups.push(() => {
     database.close()
     fs.rmSync(dir, { recursive: true, force: true })
   })
-  const env: Env = { configDir: dir, mediaRoot: dir, host: '127.0.0.1', port: 0, logLevel: 'error' }
+  const env: Env = { configDir: dir, mediaRoot, host: '127.0.0.1', port: 0, logLevel: 'error' }
   const deps: AppDeps = {
     db: database.db,
     env,
     secret: Buffer.alloc(32, 7),
     setupCode: new SetupCode(SETUP_CODE),
     log: silentLogger,
-    now: opts.now ?? (() => new Date()),
+    now,
+    scanner,
+    metadata,
+    onConfigChanged: () => {},
   }
   const app = createApp(deps)
 

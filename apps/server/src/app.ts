@@ -1,7 +1,12 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { secureHeaders } from 'hono/secure-headers'
+import { attentionRoutes, metadataRoutes } from './admin/attention.js'
 import { authRoutes } from './admin/auth.js'
+import { browseRoutes, libraryRoutes } from './admin/libraries.js'
+import { overviewRoutes } from './admin/overview.js'
+import { settingsRoutes } from './admin/settings.js'
+import { mediaRoutes } from './media/routes.js'
 import { keyRoutes } from './admin/keys.js'
 import { sameOriginWrites } from './admin/middleware.js'
 import { setupRoutes } from './admin/setup.js'
@@ -25,10 +30,17 @@ export function createApp(deps: AppDeps) {
   api.route('/auth', authRoutes(deps))
   api.route('/users', userRoutes(deps))
   api.route('/keys', keyRoutes(deps))
+  api.route('/libraries', libraryRoutes(deps))
+  api.route('/browse', browseRoutes(deps))
+  api.route('/attention', attentionRoutes(deps))
+  api.route('/metadata', metadataRoutes(deps))
+  api.route('/overview', overviewRoutes(deps))
+  api.route('/settings', settingsRoutes(deps))
   api.notFound(() => {
     throw new ApiError(404, 'not_found', 'No such endpoint.')
   })
   app.route('/api', api)
+  app.route('/media', mediaRoutes(deps))
 
   app.onError((err, c) => handleError(err, c, deps.log))
   return app

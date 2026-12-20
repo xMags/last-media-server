@@ -18,6 +18,10 @@ ENV NODE_ENV=production \
     LMS_MEDIA_ROOT=/media \
     LMS_PORT=4810
 WORKDIR /app
+# ffprobe reads resolution, codecs and audio tracks; nothing is transcoded.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out ./
 RUN mkdir -p /config /media && chown node:node /config
 USER node

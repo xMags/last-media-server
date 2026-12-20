@@ -1,0 +1,134 @@
+import { z } from 'zod'
+import type { Logger } from '../log.js'
+import type { MetaCandidate, MetaDetail, MetaType, MetadataProvider } from './provider.js'
+
+/**
+ * The public Stremio catalogue (the same source Halo shows by default). Needs no
+ * key and gives IMDb ids, which is what lets Halo find our files from its own
+ * catalogues. Responses are validated: it is an outside service.
+ */
+const BASE = 'https://v3-cinemeta.strem.io'
+const TIMEOUT_MS = 10_000
+const MIN_GAP_MS = 250 // at most ~4 requests a second
+
+const Preview = z.object({
+  id: z.string(),
+  imdb_id: z.string().optional(),
+  name: z.string(),
+  releaseInfo: z.string().optional(),
+  year: z.union([z.string(), z.number()]).optional(),
+  poster: z.string().optional(),
+})
+
+const Video = z.object({
+  season: z.number().optional(),
+  episode: z.number().optional(),
+  number: z.number().optional(),
+  name: z.string().optional(),
+  title: z.string().optional(),
+  overview: z.string().optional(),
+  description: z.string().optional(),
+  thumbnail: z.string().optional(),
+  released: z.string().optional(),
+})
+
+const Detail = Preview.extend({
+  description: z.string().optional(),
+  background: z.string().optional(),
+  genres: z.array(z.string()).optional(),
+  videos: z.array(Video).optional(),
+})
+
+const IMDB = /^tt\d{5,10}$/
+
+function firstYear(v: string | number | undefined): number | null {
+  const m = /(\d{4})/.exec(String(v ?? ''))
+  return m ? Number(m[1]) : null
+}
+
+const stremioType = (t: MetaType) => (t === 'show' ? 'series' : 'movie')
+
+export function createCinemeta(log: Logger, fetchImpl: typeof fetch = fetch): MetadataProvider {
+  let next = 0
+  const throttle = async () => {
+    const now = Date.now()
+    const wait = Math.max(0, next - now)
+    next = Math.max(now, next) + MIN_GAP_MS
+    if (wait) await new Promise((r) => setTimeout(r, wait))
+  }
+
+  const getJson = async (url: string): Promise<unknown> => {
+    await throttle()
+    try {
+      const res = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: 'application/json' } })
+      if (!res.ok) return null
+      return await res.json()
+    } catch (err) {
+      log.warn('Metadata lookup failed', { url, error: (err as Error).message })
+      return null
+    }
+  }
+
+  const toCandidate = (p: z.infer<typeof Preview>, type: MetaType): MetaCandidate | null => {
+    const imdbId = p.imdb_id ?? p.id
+    if (!IMDB.test(imdbId)) return null
+    return { imdbId, type, name: p.name, year: firstYear(p.year ?? p.releaseInfo), poster: p.poster ?? null }
+  }
+
+  return {
+    async search(type, query) {
+      const q = query.trim()
+      if (!q) return []
+      const data = await getJson(`${BASE}/catalog/${stremioType(type)}/top/search=${encodeURIComponent(q)}.json`)
+      const parsed = z.object({ metas: z.array(Preview) }).safeParse(data)
+      if (!parsed.success) return []
+      return parsed.data.metas.flatMap((m) => toCandidate(m, type) ?? []).slice(0, 20)
+    },
+
+    async get(type, imdbId) {
+      if (!IMDB.test(imdbId)) return null
+      const data = await getJson(`${BASE}/meta/${stremioType(type)}/${imdbId}.json`)
+      const parsed = z.object({ meta: Detail }).safeParse(data)
+      if (!parsed.success) return null
+      const m = parsed.data.meta
+      const base = toCandidate(m, type)
+      if (!base) return null
+      const detail: MetaDetail = {
+        ...base,
+        overview: m.description ?? null,
+        background: m.background ?? null,
+        genres: m.genres ?? [],
+        releaseInfo: m.releaseInfo ?? null,
+        episodes: (m.videos ?? []).flatMap((v) => {
+          const episode = v.episode ?? v.number
+          if (v.season === undefined || episode === undefined) return []
+          return [{
+            season: v.season,
+            episode,
+            name: v.name ?? v.title ?? null,
+            overview: v.overview ?? v.description ?? null,
+            thumbnail: v.thumbnail ?? null,
+            released: v.released ?? null,
+          }]
+        }),
+      }
+      return detail
+    },
+  }
+}
+
+/**
+ * Picks the search result for a parsed file name: exact title (and year when
+ * known) first. Returns null rather than guess between look-alikes.
+ */
+export function pickCandidate(candidates: MetaCandidate[], normalizedTitle: string, year: number | null, normalize: (s: string) => string): MetaCandidate | null {
+  const same = candidates.filter((c) => normalize(c.name) === normalizedTitle)
+  if (year !== null) {
+    const exact = same.find((c) => c.year === year)
+    if (exact) return exact
+    // Release years differ by one between countries often enough to allow it.
+    const near = same.filter((c) => c.year !== null && Math.abs(c.year - year) === 1)
+    return near.length === 1 ? near[0]! : null
+  }
+  return same.length === 1 ? same[0]! : null
+}
