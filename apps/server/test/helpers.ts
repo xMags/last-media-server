@@ -8,6 +8,7 @@ import type { Env } from '../src/config/env.js'
 import type { AppDeps } from '../src/context.js'
 import { openDb } from '../src/db/client.js'
 import type { Prober } from '../src/library/probe.js'
+import { MusicScanner, type TagReader } from '../src/library/music.js'
 import { Scanner } from '../src/library/scanner.js'
 import { silentLogger } from '../src/log.js'
 import { type MetadataProvider, noMetadata } from '../src/metadata/provider.js'
@@ -22,14 +23,14 @@ export const SETUP_CODE = 'ABCD2345'
 /** Test responses: JSON bodies are loosely typed, the assertions check their shape. */
 export type TestResponse = Omit<Response, 'json'> & { json(): Promise<any> }
 
-export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string } = {}) {
+export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lms-test-'))
   const mediaRoot = path.join(dir, 'media')
   fs.mkdirSync(mediaRoot)
   const database = openDb(path.join(dir, 'lms.db'))
   const now = opts.now ?? (() => new Date())
   const metadata = opts.metadata ?? noMetadata
-  const scanner = new Scanner({ db: database.db, log: silentLogger, prober: opts.prober ?? (async () => null), metadata, now })
+  const scanner = new Scanner({ db: database.db, log: silentLogger, prober: opts.prober ?? (async () => null), metadata, now, music: new MusicScanner(database.db, silentLogger, now, opts.tagReader) })
   cleanups.push(() => {
     database.close()
     fs.rmSync(dir, { recursive: true, force: true })

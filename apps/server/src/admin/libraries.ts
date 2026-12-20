@@ -4,7 +4,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { newPublicId } from '../auth/tokens.js'
 import type { AppDeps, AppEnv } from '../context.js'
-import { LIBRARY_KINDS, libraries, libraryFolders, mediaFiles, titles } from '../db/schema.js'
+import { LIBRARY_KINDS, albums, libraries, libraryFolders, mediaFiles, titles } from '../db/schema.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
 import { listSubfolders, resolveMediaFolder } from '../library/folders.js'
@@ -50,7 +50,10 @@ export function libraryRoutes(deps: AppDeps) {
       .from(mediaFiles)
       .where(and(eq(mediaFiles.libraryId, lib.id), eq(mediaFiles.status, 'unmatched')))
       .get()
-    const titleCount = db.select({ n: count() }).from(titles).where(eq(titles.libraryId, lib.id)).get()
+    // Music counts albums; films and TV count titles.
+    const titleCount = lib.kind === 'music'
+      ? db.select({ n: count() }).from(albums).where(eq(albums.libraryId, lib.id)).get()
+      : db.select({ n: count() }).from(titles).where(eq(titles.libraryId, lib.id)).get()
     const progress = deps.scanner.progress()
     return {
       id: lib.publicId,

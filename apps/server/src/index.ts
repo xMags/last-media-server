@@ -10,6 +10,7 @@ import type { AppDeps } from './context.js'
 import { openDb } from './db/client.js'
 import { findWebDir } from './http/static.js'
 import { createFfprobe } from './library/probe.js'
+import { MusicScanner } from './library/music.js'
 import { Scanner } from './library/scanner.js'
 import { ScanScheduler } from './library/scheduler.js'
 import { createCinemeta } from './metadata/cinemeta.js'
@@ -25,7 +26,7 @@ function main(): void {
   const secret = loadOrCreateSecret(env.configDir)
   const now = () => new Date()
   const metadata = createCinemeta(log)
-  const scanner = new Scanner({ db: database.db, log, prober: createFfprobe(), metadata, now })
+  const scanner = new Scanner({ db: database.db, log, prober: createFfprobe(), metadata, now, music: new MusicScanner(database.db, log, now) })
   const deps: AppDeps = {
     db: database.db,
     env,

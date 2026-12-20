@@ -1,0 +1,295 @@
+import fs from 'node:fs/promises'
+import { type SQL, and, asc, count, desc, eq, inArray, like, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/sqlite-core'
+import type { Db } from '../db/client.js'
+import { albums, artists, mediaFiles, tracks } from '../db/schema.js'
+import { parseLrc, type Lyrics } from '../library/lyrics.js'
+import { serveFile } from '../media/range.js'
+import { likePattern } from '../surfaces/common.js'
+
+/**
+ * Read-side queries over the music tables, shared by the Last Music Player
+ * provider routes and the Subsonic API. Every query is limited to the
+ * library ids the caller may see.
+ */
+
+const albumArtist = alias(artists, 'album_artist')
+
+const trackColumns = {
+  rowId: tracks.id,
+  id: mediaFiles.publicId,
+  path: mediaFiles.path,
+  size: mediaFiles.size,
+  addedAt: mediaFiles.addedAt,
+  libraryId: tracks.libraryId,
+  title: tracks.title,
+  trackNo: tracks.trackNo,
+  discNo: tracks.discNo,
+  durationMs: tracks.durationMs,
+  year: tracks.year,
+  genre: tracks.genre,
+  codec: tracks.codec,
+  bitrate: tracks.bitrate,
+  sampleRate: tracks.sampleRate,
+  bitDepth: tracks.bitDepth,
+  hasPicture: tracks.hasPicture,
+  lyrics: tracks.lyrics,
+  lyricsPath: tracks.lyricsPath,
+  albumId: albums.publicId,
+  albumName: albums.name,
+  albumYear: albums.year,
+  albumHasCover: sql<number>`(${albums.coverPath} is not null or ${albums.coverTrackId} is not null)`,
+  artistId: artists.publicId,
+  artistName: artists.name,
+  albumArtistId: albumArtist.publicId,
+  albumArtistName: albumArtist.name,
+}
+
+export type TrackRow = NonNullable<ReturnType<ReturnType<typeof trackQuery>['get']>>
+
+const visible = (libIds: number[]) => (libIds.length ? inArray(tracks.libraryId, libIds) : sql`0`)
+const playable = sql`${mediaFiles.status} != 'ignored'`
+
+function trackQuery(db: Db, where: SQL | undefined) {
+  return db
+    .select(trackColumns)
+    .from(tracks)
+    .innerJoin(mediaFiles, eq(mediaFiles.id, tracks.mediaFileId))
+    .innerJoin(albums, eq(albums.id, tracks.albumId))
+    .innerJoin(artists, eq(artists.id, tracks.artistId))
+    .innerJoin(albumArtist, eq(albumArtist.id, albums.artistId))
+    .where(where)
+}
+
+const albumOrder = [asc(tracks.discNo), asc(tracks.trackNo), asc(tracks.title)]
+
+export function trackById(db: Db, libIds: number[], publicId: string): TrackRow | undefined {
+  return trackQuery(db, and(visible(libIds), playable, eq(mediaFiles.publicId, publicId))).get() as TrackRow | undefined
+}
+
+export function searchTracks(db: Db, libIds: number[], q: string, limit: number, offset = 0): TrackRow[] {
+  const words = q.trim().split(/\s+/).filter(Boolean).slice(0, 8)
+  // Every word must appear in the title, artist or album.
+  const conds = words.map((w) => {
+    const p = likePattern(w.slice(0, 100))
+    return or(sql`${tracks.title} LIKE ${p} ESCAPE '\\'`, sql`${artists.name} LIKE ${p} ESCAPE '\\'`, sql`${albums.name} LIKE ${p} ESCAPE '\\'`)
+  })
+  return trackQuery(db, and(visible(libIds), playable, ...conds))
+    .orderBy(asc(artists.name), asc(albums.name), ...albumOrder)
+    .limit(limit)
+    .offset(offset)
+    .all() as TrackRow[]
+}
+
+export function tracksOfAlbum(db: Db, libIds: number[], albumPublicId: string): TrackRow[] {
+  return trackQuery(db, and(visible(libIds), playable, eq(albums.publicId, albumPublicId))).orderBy(...albumOrder).all() as TrackRow[]
+}
+
+export function tracksOfArtist(db: Db, libIds: number[], artistPublicId: string, limit: number): TrackRow[] {
+  return trackQuery(db, and(visible(libIds), playable, or(eq(artists.publicId, artistPublicId), eq(albumArtist.publicId, artistPublicId))))
+    .orderBy(desc(albums.year), asc(albums.name), ...albumOrder)
+    .limit(limit)
+    .all() as TrackRow[]
+}
+
+export function randomTracks(db: Db, libIds: number[], limit: number, filter?: { genre?: string; fromYear?: number; toYear?: number; excludeId?: string }): TrackRow[] {
+  const conds: Array<SQL | undefined> = [visible(libIds), playable]
+  if (filter?.genre) conds.push(eq(tracks.genre, filter.genre))
+  if (filter?.fromYear) conds.push(sql`${tracks.year} >= ${filter.fromYear}`)
+  if (filter?.toYear) conds.push(sql`${tracks.year} <= ${filter.toYear}`)
+  if (filter?.excludeId) conds.push(sql`${mediaFiles.publicId} != ${filter.excludeId}`)
+  return trackQuery(db, and(...conds)).orderBy(sql`random()`).limit(limit).all() as TrackRow[]
+}
+
+export interface AlbumRow {
+  rowId: number
+  id: string
+  name: string
+  year: number | null
+  genre: string | null
+  addedAt: Date
+  hasCover: number
+  artistId: string
+  artistName: string
+  trackCount: number
+  durationMs: number
+}
+
+const albumColumns = {
+  rowId: albums.id,
+  id: albums.publicId,
+  name: albums.name,
+  year: albums.year,
+  genre: albums.genre,
+  addedAt: albums.addedAt,
+  hasCover: sql<number>`(${albums.coverPath} is not null or ${albums.coverTrackId} is not null)`,
+  artistId: artists.publicId,
+  artistName: artists.name,
+  trackCount: sql<number>`(select count(*) from ${tracks} where ${tracks.albumId} = ${albums.id})`,
+  durationMs: sql<number>`coalesce((select sum(${tracks.durationMs}) from ${tracks} where ${tracks.albumId} = ${albums.id}), 0)`,
+}
+
+const albumVisible = (libIds: number[]) => (libIds.length ? inArray(albums.libraryId, libIds) : sql`0`)
+
+function albumQuery(db: Db, where: SQL | undefined) {
+  return db.select(albumColumns).from(albums).innerJoin(artists, eq(artists.id, albums.artistId)).where(where)
+}
+
+export function albumById(db: Db, libIds: number[], publicId: string): AlbumRow | undefined {
+  return albumQuery(db, and(albumVisible(libIds), eq(albums.publicId, publicId))).get()
+}
+
+export function albumByName(db: Db, libIds: number[], name: string): AlbumRow | undefined {
+  return albumQuery(db, and(albumVisible(libIds), sql`${albums.nameKey} = ${normalisedKey(name)}`)).orderBy(desc(albums.year)).get()
+}
+
+export function albumsOfArtist(db: Db, libIds: number[], artistPublicId: string): AlbumRow[] {
+  return albumQuery(db, and(albumVisible(libIds), eq(artists.publicId, artistPublicId))).orderBy(desc(albums.year), asc(albums.name)).all()
+}
+
+export type AlbumListType = 'newest' | 'random' | 'alphabeticalByName' | 'alphabeticalByArtist' | 'byYear' | 'byGenre' | 'recent' | 'frequent' | 'highest' | 'starred'
+
+export function albumList(db: Db, libIds: number[], type: AlbumListType, size: number, offset: number, opts: { fromYear?: number; toYear?: number; genre?: string } = {}): AlbumRow[] {
+  const conds: Array<SQL | undefined> = [albumVisible(libIds)]
+  let order: SQL[] = [desc(albums.addedAt), desc(albums.id)]
+  switch (type) {
+    case 'random':
+      order = [sql`random()`]
+      break
+    case 'alphabeticalByName':
+      order = [asc(sql`${albums.name} collate nocase`)]
+      break
+    case 'alphabeticalByArtist':
+      order = [asc(sql`${artists.name} collate nocase`), asc(albums.year)]
+      break
+    case 'byYear': {
+      const from = opts.fromYear ?? 0
+      const to = opts.toYear ?? 9999
+      conds.push(sql`${albums.year} between ${Math.min(from, to)} and ${Math.max(from, to)}`)
+      order = [from <= to ? asc(albums.year) : desc(albums.year)]
+      break
+    }
+    case 'byGenre':
+      conds.push(eq(albums.genre, opts.genre ?? ''))
+      break
+    // No play counts or ratings are kept, so these fall back to the newest.
+    default:
+      break
+  }
+  return albumQuery(db, and(...conds)).orderBy(...order).limit(size).offset(offset).all()
+}
+
+export function searchAlbums(db: Db, libIds: number[], q: string, limit: number, offset = 0): AlbumRow[] {
+  return albumQuery(db, and(albumVisible(libIds), sql`${albums.name} LIKE ${likePattern(q.slice(0, 100))} ESCAPE '\\'`))
+    .orderBy(asc(albums.name))
+    .limit(limit)
+    .offset(offset)
+    .all()
+}
+
+export interface ArtistRow {
+  rowId: number
+  id: string
+  name: string
+  albumCount: number
+}
+
+const artistVisible = (libIds: number[]) => (libIds.length ? inArray(artists.libraryId, libIds) : sql`0`)
+const artistColumns = {
+  rowId: artists.id,
+  id: artists.publicId,
+  name: artists.name,
+  albumCount: sql<number>`(select count(*) from ${albums} where ${albums.artistId} = ${artists.id})`,
+}
+
+export function artistById(db: Db, libIds: number[], publicId: string): ArtistRow | undefined {
+  return db.select(artistColumns).from(artists).where(and(artistVisible(libIds), eq(artists.publicId, publicId))).get()
+}
+
+export function artistByName(db: Db, libIds: number[], name: string): ArtistRow | undefined {
+  return db.select(artistColumns).from(artists).where(and(artistVisible(libIds), eq(artists.nameKey, normalisedKey(name)))).get()
+}
+
+/** Artists that have at least one album of their own (album artists), as music apps list them. */
+export function listArtists(db: Db, libIds: number[]): ArtistRow[] {
+  return db
+    .select(artistColumns)
+    .from(artists)
+    .where(and(artistVisible(libIds), sql`exists (select 1 from ${albums} where ${albums.artistId} = ${artists.id})`))
+    .orderBy(asc(sql`${artists.name} collate nocase`))
+    .all()
+}
+
+export function searchArtists(db: Db, libIds: number[], q: string, limit: number, offset = 0): ArtistRow[] {
+  return db
+    .select(artistColumns)
+    .from(artists)
+    .where(and(artistVisible(libIds), like(artists.name, likePattern(q.slice(0, 100)))))
+    .orderBy(asc(artists.name))
+    .limit(limit)
+    .offset(offset)
+    .all()
+}
+
+export function genres(db: Db, libIds: number[]): Array<{ name: string; songCount: number; albumCount: number }> {
+  return db
+    .select({ name: tracks.genre, songCount: count(), albumCount: sql<number>`count(distinct ${tracks.albumId})` })
+    .from(tracks)
+    .where(and(visible(libIds), sql`${tracks.genre} is not null`))
+    .groupBy(tracks.genre)
+    .orderBy(asc(tracks.genre))
+    .all() as Array<{ name: string; songCount: number; albumCount: number }>
+}
+
+function normalisedKey(name: string): string {
+  return name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim()
+}
+
+/** Sidecar .lrc first (usually timed), then lyrics in the file's tags. */
+export async function lyricsOf(track: Pick<TrackRow, 'lyrics' | 'lyricsPath'>): Promise<Lyrics | null> {
+  if (track.lyricsPath) {
+    const text = await fs.readFile(track.lyricsPath, 'utf8').catch(() => null)
+    if (text?.trim()) return parseLrc(text.slice(0, 200_000))
+  }
+  if (track.lyrics?.trim()) return parseLrc(track.lyrics)
+  return null
+}
+
+/** Embedded pictures, kept briefly so a page of covers doesn't reopen every file. */
+const pictureCache = new Map<string, { data: Uint8Array; type: string }>()
+const PICTURE_CACHE_MAX = 64
+
+/** The cover of an album: its cover file, else the picture inside one of its tracks. */
+export async function albumCover(db: Db, libIds: number[], albumPublicId: string, method: string): Promise<Response | null> {
+  if (!libIds.length) return null
+  const row = db
+    .select({ coverPath: albums.coverPath, coverTrackId: albums.coverTrackId })
+    .from(albums)
+    .where(and(inArray(albums.libraryId, libIds), eq(albums.publicId, albumPublicId)))
+    .get()
+  if (!row) return null
+  const headers = { 'cache-control': 'private, max-age=86400' }
+  if (row.coverPath) return serveFile(row.coverPath, { method, range: undefined }, headers)
+  if (!row.coverTrackId) return null
+  const file = db
+    .select({ path: mediaFiles.path, mtimeMs: mediaFiles.mtimeMs })
+    .from(tracks)
+    .innerJoin(mediaFiles, eq(mediaFiles.id, tracks.mediaFileId))
+    .where(eq(tracks.id, row.coverTrackId))
+    .get()
+  if (!file) return null
+  const cacheKey = `${file.path}:${file.mtimeMs}`
+  let pic = pictureCache.get(cacheKey)
+  if (!pic) {
+    const { parseFile } = await import('music-metadata')
+    const meta = await parseFile(file.path, { skipCovers: false, duration: false }).catch(() => null)
+    const p = meta?.common.picture?.[0]
+    if (!p) return null
+    pic = { data: p.data, type: p.format.includes('/') ? p.format : `image/${p.format}` }
+    pictureCache.set(cacheKey, pic)
+    if (pictureCache.size > PICTURE_CACHE_MAX) pictureCache.delete(pictureCache.keys().next().value!)
+  }
+  return new Response(method === 'HEAD' ? null : new Uint8Array(pic.data), {
+    headers: { ...headers, 'content-type': pic.type, 'content-length': String(pic.data.byteLength) },
+  })
+}

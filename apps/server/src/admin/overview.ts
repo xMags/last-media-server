@@ -1,7 +1,7 @@
 import { and, count, desc, eq, gte, inArray, isNotNull, ne, sum } from 'drizzle-orm'
 import { Hono } from 'hono'
 import type { AppDeps, AppEnv } from '../context.js'
-import { libraries, mediaFiles, titles, users } from '../db/schema.js'
+import { albums, libraries, mediaFiles, titles, tracks, users } from '../db/schema.js'
 import type { ProbeInfo } from '../library/probe.js'
 import { qualityLabel } from '../library/probe.js'
 import { VERSION } from '../version.js'
@@ -42,8 +42,8 @@ export function overviewRoutes(deps: AppDeps) {
         films: titleCount('movie'),
         shows: titleCount('show'),
         episodes,
-        albums: 0,
-        tracks: 0,
+        albums: db.select({ n: count() }).from(albums).get()?.n ?? 0,
+        tracks: db.select({ n: count() }).from(tracks).get()?.n ?? 0,
         bytes: storage,
         users: userCount,
         activeToday,

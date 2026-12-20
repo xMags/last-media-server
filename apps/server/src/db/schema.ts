@@ -59,6 +59,12 @@ export const accessKeys = sqliteTable(
     keyHash: text('key_hash').notNull().unique(),
     /** Last four characters, so the owner can tell keys apart. */
     last4: text('last4').notNull(),
+    /**
+     * Subsonic keys only: the key encrypted with the server secret (AES-256-GCM).
+     * Subsonic token sign-in sends md5(password + salt), which can only be
+     * checked against the plain key. Null for every other key.
+     */
+    secretEnc: text('secret_enc'),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
     lastUsedAt: integer('last_used_at', { mode: 'timestamp_ms' }),
   },
@@ -207,6 +213,89 @@ export const subtitles = sqliteTable(
     seenAt: integer('seen_at').notNull(),
   },
   (t) => [uniqueIndex('subtitles_path').on(t.path), index('subtitles_file').on(t.mediaFileId)],
+)
+
+/** Music is read from tags. Artists and albums belong to one library, like titles. */
+export const artists = sqliteTable(
+  'artists',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    publicId: text('public_id').notNull().unique(),
+    libraryId: integer('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    /** Normalised name; how tracks find their artist. */
+    nameKey: text('name_key').notNull(),
+  },
+  (t) => [uniqueIndex('artists_key').on(t.libraryId, t.nameKey)],
+)
+
+export const albums = sqliteTable(
+  'albums',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    publicId: text('public_id').notNull().unique(),
+    libraryId: integer('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'cascade' }),
+    /** The album artist (or the track artist when no album artist is tagged). */
+    artistId: integer('artist_id')
+      .notNull()
+      .references(() => artists.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    nameKey: text('name_key').notNull(),
+    year: integer('year'),
+    genre: text('genre'),
+    /** A cover image next to the tracks (cover.jpg, folder.png...). */
+    coverPath: text('cover_path'),
+    /** A track whose file carries an embedded picture, used when there is no cover file. */
+    coverTrackId: integer('cover_track_id'),
+    addedAt: integer('added_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [uniqueIndex('albums_key').on(t.libraryId, t.artistId, t.nameKey), index('albums_artist').on(t.artistId)],
+)
+
+/** One row per audio file; the file's public id is the track's public id. */
+export const tracks = sqliteTable(
+  'tracks',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    mediaFileId: integer('media_file_id')
+      .notNull()
+      .unique()
+      .references(() => mediaFiles.id, { onDelete: 'cascade' }),
+    libraryId: integer('library_id')
+      .notNull()
+      .references(() => libraries.id, { onDelete: 'cascade' }),
+    albumId: integer('album_id')
+      .notNull()
+      .references(() => albums.id, { onDelete: 'cascade' }),
+    /** The track's own artist (may differ from the album artist on compilations). */
+    artistId: integer('artist_id')
+      .notNull()
+      .references(() => artists.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    trackNo: integer('track_no'),
+    discNo: integer('disc_no'),
+    durationMs: integer('duration_ms'),
+    year: integer('year'),
+    genre: text('genre'),
+    codec: text('codec'),
+    bitrate: integer('bitrate'),
+    sampleRate: integer('sample_rate'),
+    bitDepth: integer('bit_depth'),
+    hasPicture: integer('has_picture', { mode: 'boolean' }).notNull().default(false),
+    /** Lyrics from the file's tags: LRC text when timed, plain text otherwise. */
+    lyrics: text('lyrics'),
+    /** A sidecar .lrc or .txt next to the file. */
+    lyricsPath: text('lyrics_path'),
+  },
+  (t) => [
+    index('tracks_album').on(t.albumId),
+    index('tracks_artist').on(t.artistId),
+    index('tracks_library').on(t.libraryId),
+  ],
 )
 
 export const settings = sqliteTable('settings', {

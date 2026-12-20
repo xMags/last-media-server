@@ -15,6 +15,13 @@
       "when": 1797788671348,
       "tag": "0001_outstanding_sharon_carter",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797790996424,
+      "tag": "0002_thin_invisible_woman",
+      "breakpoints": true
     }
   ]
 }
