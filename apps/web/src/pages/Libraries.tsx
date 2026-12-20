@@ -60,8 +60,7 @@ function LibraryDialog({ lib, onClose, onSaved }: { lib?: Library; onClose: () =
           <div className="field">
             <span>Type</span>
             <div className="segmented" role="group" aria-label="Library type">
-              {/* Music joins this list when music scanning lands. */}
-              {(['movies', 'shows'] as const).map((k) => (
+              {(['movies', 'shows', 'music'] as const).map((k) => (
                 <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)}>{KIND_LABEL[k]}</button>
               ))}
             </div>
@@ -127,7 +126,7 @@ export function LibrariesPage() {
                     </th>
                     <td>{lib.folders.map((f) => <div key={f} className="path">{f}</div>)}</td>
                     <td className="num">
-                      {formatCount(lib.titles)} {lib.kind === 'shows' ? 'shows' : 'titles'}
+                      {formatCount(lib.titles)} {lib.kind === 'shows' ? 'shows' : lib.kind === 'music' ? 'albums' : 'titles'}
                       <div className="muted">{formatCount(lib.files)} files</div>
                     </td>
                     <td className="num">{formatBytes(lib.bytes)}</td>

@@ -104,6 +104,21 @@ export function NewKeyDialog({ users, initialApp = 'halo', onClose, onSaved }: {
               )}
             </>
           )}
+          {app === 'lmp' && (
+            <Field label="Provider address" hint="In Last Music Player, open Settings, Provider, and paste this address and the key.">
+              <div className="secret"><span>{settings?.outsideUrl || window.location.origin}</span><CopyButton text={settings?.outsideUrl || window.location.origin} /></div>
+            </Field>
+          )}
+          {app === 'subsonic' && (
+            <>
+              <Field label="Server">
+                <div className="secret"><span>{settings?.outsideUrl || window.location.origin}</span><CopyButton text={settings?.outsideUrl || window.location.origin} /></div>
+              </Field>
+              <Field label="Username" hint="Sign in to the app with this name and the key as the password.">
+                <div className="secret"><span>{users.find((u) => u.id === userId)?.name}</span><CopyButton text={users.find((u) => u.id === userId)?.name ?? ''} /></div>
+              </Field>
+            </>
+          )}
         </div>
       </Dialog>
     )

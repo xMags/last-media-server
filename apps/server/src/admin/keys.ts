@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
+import { SUBSONIC_KEY_PURPOSE, sealText } from '../auth/crypto.js'
 import { generateKey } from '../auth/keys.js'
 import { newPublicId } from '../auth/tokens.js'
 import type { AppDeps, AppEnv } from '../context.js'
@@ -52,7 +53,17 @@ export function keyRoutes(deps: AppDeps) {
     const fresh = generateKey()
     const row = db
       .insert(accessKeys)
-      .values({ publicId: newPublicId(), userId: user.id, label: body.label, app: body.app, keyHash: fresh.hash, last4: fresh.last4, createdAt: deps.now() })
+      .values({
+        publicId: newPublicId(),
+        userId: user.id,
+        label: body.label,
+        app: body.app,
+        keyHash: fresh.hash,
+        last4: fresh.last4,
+        // Subsonic token sign-in can only be checked against the plain key.
+        secretEnc: body.app === 'subsonic' ? sealText(deps.secret, SUBSONIC_KEY_PURPOSE, fresh.key) : null,
+        createdAt: deps.now(),
+      })
       .returning()
       .get()
     return c.json({ ...toDto(row, user), key: fresh.key }, 201)

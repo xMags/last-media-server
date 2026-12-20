@@ -9,6 +9,7 @@ import { settingsRoutes } from './admin/settings.js'
 import { mediaRoutes } from './media/routes.js'
 import { addonRoutes } from './surfaces/addon.js'
 import { providerRoutes } from './surfaces/provider.js'
+import { subsonicRoutes } from './surfaces/subsonic.js'
 import { keyRoutes } from './admin/keys.js'
 import { sameOriginWrites } from './admin/middleware.js'
 import { setupRoutes } from './admin/setup.js'
@@ -46,6 +47,7 @@ export function createApp(deps: AppDeps) {
   app.route('/media', mediaRoutes(deps))
   app.route('/addon', addonRoutes(deps))
   app.route('/v1', providerRoutes(deps))
+  app.route('/rest', subsonicRoutes(deps))
 
   // The admin console: every other GET is one of its pages or files.
   const serveConsole = deps.webDir ? consoleHandler(deps.webDir) : null

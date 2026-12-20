@@ -101,6 +101,14 @@ export function randomTracks(db: Db, libIds: number[], limit: number, filter?: {
   return trackQuery(db, and(...conds)).orderBy(sql`random()`).limit(limit).all() as TrackRow[]
 }
 
+export function tracksByGenre(db: Db, libIds: number[], genre: string, limit: number, offset: number): TrackRow[] {
+  return trackQuery(db, and(visible(libIds), playable, eq(tracks.genre, genre)))
+    .orderBy(asc(artists.name), asc(albums.name), ...albumOrder)
+    .limit(limit)
+    .offset(offset)
+    .all() as TrackRow[]
+}
+
 export interface AlbumRow {
   rowId: number
   id: string
