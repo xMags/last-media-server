@@ -35,16 +35,6 @@ docker logs last-media-server   # shows the one-time setup code
 
 Open `http://<your-server>:4810`, enter the setup code, and add your folders.
 
-## Guides
-
-- [Setting up](docs/setup.md): install, naming, users, updating, backups
-- [Connecting Halo](docs/halo.md)
-- [Connecting Last Music Player](docs/last-music-player.md)
-- [Connecting Subsonic apps](docs/subsonic.md)
-- [Reaching it away from home](docs/outside-access.md)
-- [Linked services](docs/linked-services.md)
-- [Single sign-on](docs/single-sign-on.md)
-
 ## Security in brief
 
 - Media folders are mounted read only; the server never writes to them.
@@ -67,7 +57,7 @@ pnpm build
 ```
 
 Layout: `apps/server` (Hono, Drizzle, SQLite), `apps/web` (the console, Vite
-and React), `packages/protocol` (shared types), `docker/`, `docs/`.
+and React), `packages/protocol` (shared types), `docker/`.
 
 ## Licence
 

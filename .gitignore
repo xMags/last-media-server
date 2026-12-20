@@ -8,3 +8,6 @@ coverage/
 # Local run data (database, secrets, artwork cache)
 /config/
 /dev-data/
+# Kept local only: working notes and guides
+/CLAUDE.md
+/docs/
