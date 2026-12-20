@@ -84,6 +84,33 @@ export interface User {
   keyCount: number
   createdAt: string
   lastActiveAt: string | null
+  /** Single sign-on: linked provider account (email shown only) and any open invite. */
+  sso: { linked: boolean; email: string | null }
+  inviteExpiresAt: string | null
+}
+
+export interface SsoStatus { enabled: boolean; label: string }
+
+export interface SsoConfig {
+  enabled: boolean
+  issuer: string
+  clientId: string
+  clientSecretSet: boolean
+  label: string
+  /** Return addresses to register with the provider. */
+  redirectUris: string[]
+}
+
+export interface InviteInfo { serverName: string; name: string; label: string; enabled: boolean }
+
+/** A signed-in person's own page (members reach only this). */
+export interface MyPage {
+  name: string
+  role: 'owner' | 'member'
+  serverName: string
+  outsideUrl: string
+  keys: AccessKey[]
+  keyLimit: number
 }
 
 export interface LinkedService {

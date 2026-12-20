@@ -20,6 +20,12 @@ export function formatDay(iso: string | null, now = new Date()): string {
   return d.toLocaleDateString('en', { day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' })
 }
 
+/** A calendar date such as "28 Dec", for dates ahead (formatDay counts backwards). */
+export function formatDate(iso: string, now = new Date()): string {
+  const d = new Date(iso)
+  return d.toLocaleDateString('en', { day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' })
+}
+
 /** "14:02" for today, otherwise a day. */
 export function formatWhen(iso: string | null, now = new Date()): string {
   if (!iso) return 'Never'

@@ -265,11 +265,17 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .secret { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--accent-stroke); background: var(--accent-tint); font: 500 12.5px var(--mono); overflow-wrap: anywhere; }
 .secret span { flex: 1; min-width: 0; }
 
+/* A member's page: a top bar instead of the owner's sidebar. */
+.member { min-height: 100%; display: flex; flex-direction: column; }
+.member-bar { display: flex; align-items: center; gap: 12px; padding: 12px 24px; background: var(--sidebar); border-bottom: 1px solid var(--nav-rule); }
+
 /* Sign-in */
 .auth { min-height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .auth-card { width: min(420px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px; display: flex; flex-direction: column; gap: 18px; }
 .auth-card header { display: flex; flex-direction: column; gap: 6px; }
 .auth-card header p { margin: 0; color: var(--text-3); }
+.divider { display: flex; align-items: center; gap: 10px; font: 600 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-5); }
+.divider::before, .divider::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
 .code-input { font: 600 18px var(--mono); letter-spacing: 0.2em; text-transform: uppercase; text-align: center; height: 44px; }
 
 @media (max-width: 760px) {

@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { type Me, SIGNED_OUT_EVENT, api } from './api'
 import { Shell } from './Shell'
-import { SignIn, Setup } from './pages/Auth'
+import { InvitePage, SignIn, Setup } from './pages/Auth'
+import { MinePage } from './pages/Mine'
+
+/** Invite links: /invite/<32 random bytes, base64url>. */
+const INVITE_PATH = /^\/invite\/([A-Za-z0-9_-]{43})\/?$/
 
 type State = { kind: 'loading' } | { kind: 'offline' } | { kind: 'setup' } | { kind: 'signin' } | { kind: 'in'; me: Me }
 
@@ -29,6 +33,9 @@ export function App() {
     return () => window.removeEventListener(SIGNED_OUT_EVENT, out)
   }, [check])
 
+  const invite = INVITE_PATH.exec(window.location.pathname)
+  if (invite?.[1]) return <InvitePage token={invite[1]} />
+
   switch (state.kind) {
     case 'loading':
       return null
@@ -46,6 +53,7 @@ export function App() {
     case 'signin':
       return <SignIn onDone={(me) => setState({ kind: 'in', me })} />
     case 'in':
+      if (state.me.role === 'member') return <MinePage onSignOut={() => setState({ kind: 'signin' })} />
       return <Shell me={state.me} onSignOut={() => setState({ kind: 'signin' })} />
   }
 }

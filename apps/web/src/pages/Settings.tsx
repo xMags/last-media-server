@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
-import { type Settings, api, errorText } from '../api'
+import { type Settings, type SsoConfig, api, errorText } from '../api'
+import { Secret } from '../keyDetails'
 import { useServerStatus } from '../serverStatus'
 import { type ThemeChoice, setThemeChoice, themeChoice } from '../theme'
 import { useData } from '../ui'
@@ -84,6 +85,71 @@ function ServerBox({ settings, onSaved }: { settings: Settings; onSaved: () => v
         <input id="s-proxy" type="checkbox" role="switch" className="switch" checked={behindProxy} onChange={(e) => setBehindProxy(e.target.checked)} />
       </Setting>
       <Footer error={error} savedAt={savedAt}><button type="submit" className="btn primary">Save</button></Footer>
+    </form>
+  )
+}
+
+function SsoBox({ config, onSaved }: { config: SsoConfig; onSaved: () => void }) {
+  const [enabled, setEnabled] = useState(config.enabled)
+  const [issuer, setIssuer] = useState(config.issuer)
+  const [clientId, setClientId] = useState(config.clientId)
+  const [clientSecret, setClientSecret] = useState('')
+  const [label, setLabel] = useState(config.label)
+  const [error, setError] = useState<string | null>(null)
+  const [savedAt, setSavedAt] = useState<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  const unlinksEveryone = config.issuer !== '' && issuer.trim() !== config.issuer
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    setError(null)
+    setBusy(true)
+    try {
+      // An empty secret field keeps the saved secret.
+      const body = { enabled, issuer: issuer.trim(), clientId: clientId.trim(), label: label.trim(), ...(clientSecret && { clientSecret }) }
+      await api('/sso/config', { method: 'PUT', body })
+      setClientSecret('')
+      setSavedAt(Date.now())
+      onSaved()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="box" onSubmit={save}>
+      <h2>Single sign-on</h2>
+      <Setting label="Let invited people sign in" hint="Members sign in with your OpenID Connect provider through an invite link, and manage their own keys. You keep signing in with your password." htmlFor="sso-on">
+        <input id="sso-on" type="checkbox" role="switch" className="switch" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+      </Setting>
+      <Setting
+        label="Provider address"
+        hint={unlinksEveryone ? <span style={{ color: 'var(--warn-ink)' }}>A new address unlinks every member; they'll need new invites.</span> : 'The issuer address your provider shows for this app.'}
+        htmlFor="sso-issuer"
+      >
+        <input id="sso-issuer" className="input mono" value={issuer} onChange={(e) => setIssuer(e.target.value)} placeholder="https://auth.example.com" inputMode="url" spellCheck={false} />
+      </Setting>
+      <Setting label="Client ID" htmlFor="sso-client">
+        <input id="sso-client" className="input mono" value={clientId} onChange={(e) => setClientId(e.target.value)} spellCheck={false} autoComplete="off" />
+      </Setting>
+      <Setting label="Client secret" hint={config.clientSecretSet ? 'Saved. Leave empty to keep it.' : 'Leave empty if the provider gave you none.'} htmlFor="sso-secret">
+        <input id="sso-secret" className="input mono" type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder={config.clientSecretSet ? '••••••••' : ''} autoComplete="new-password" />
+      </Setting>
+      <Setting label="Button name" hint={`The sign-in button reads "Sign in with ${label.trim() || '…'}".`} htmlFor="sso-label">
+        <input id="sso-label" className="input" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={40} required />
+      </Setting>
+      <div className="setting">
+        <div className="setting-text">
+          <span>Return address</span>
+          <small>Add {config.redirectUris.length > 1 ? 'these' : 'this'} to your provider as the redirect address.</small>
+        </div>
+        <div className="setting-control" style={{ flexDirection: 'column', gap: 6 }}>
+          {config.redirectUris.map((u) => <Secret key={u} value={u} />)}
+        </div>
+      </div>
+      <Footer error={error} savedAt={savedAt}><button type="submit" className="btn primary" disabled={busy}>{busy && enabled ? 'Checking provider…' : 'Save'}</button></Footer>
     </form>
   )
 }
@@ -180,6 +246,14 @@ function AboutBox({ settings }: { settings: Settings }) {
   )
 }
 
+function SsoSection() {
+  const { data, error, reload } = useData(() => api<SsoConfig>('/sso/config'))
+  const [key, setKey] = useState(0)
+  useEffect(() => setKey((k) => k + 1), [data])
+  if (error) return <div className="notice error">{error}</div>
+  return data ? <SsoBox key={key} config={data} onSaved={reload} /> : null
+}
+
 export function SettingsPage() {
   const { data, error, reload } = useData(() => api<Settings>('/settings'))
   const [key, setKey] = useState(0)
@@ -194,6 +268,7 @@ export function SettingsPage() {
       {data && (
         <div key={key} className="form" style={{ gap: 20 }}>
           <ServerBox settings={data} onSaved={reload} />
+          <SsoSection />
           <ScanningBox settings={data} onSaved={reload} />
           <PasswordBox />
           <AboutBox settings={data} />
