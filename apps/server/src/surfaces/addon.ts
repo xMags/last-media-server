@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from 'drizzle-orm'
 import { Hono, type Context } from 'hono'
@@ -67,7 +68,7 @@ export function addonRoutes(deps: AppDeps) {
   app.use('*', async (c, next) => {
     await next()
     c.header('access-control-allow-origin', '*')
-    c.header('cache-control', 'private, max-age=60')
+    if (!c.res.headers.has('cache-control')) c.header('cache-control', 'private, max-age=60')
   })
   app.options('*', (c) => c.body(null, 204, { 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, OPTIONS' }))
 
@@ -78,6 +79,9 @@ export function addonRoutes(deps: AppDeps) {
     return { user: found.user, key: found.key, libIds: visibleLibraryIds(db, found.user) }
   }
   const unauthorized = (c: Context) => c.json({ err: 'This add-on address is no longer valid. Get a new one from your server.' }, 401)
+
+  /** Artwork addresses on this server, under the same key, for a title's pictures. */
+  const artFor = (c: Context, t: TitleRow) => (file: string) => `${publicOrigin(c)}/addon/${encodeURIComponent(c.req.param('key') ?? '')}/art/${t.publicId}/${file}`
 
   /** Titles that have at least one file someone can play. */
   const playable = sql`exists (select 1 from ${mediaFiles} where ${mediaFiles.titleId} = ${titles.id} and ${mediaFiles.status} != 'ignored')`
@@ -136,7 +140,7 @@ export function addonRoutes(deps: AppDeps) {
     if (extra.search) conds.push(sql`${titles.name} LIKE ${likePattern(extra.search.slice(0, 100))} ESCAPE '\\'`)
     if (extra.genre) conds.push(sql`exists (select 1 from json_each(${titles.genres}) where value = ${extra.genre})`)
     const rows = db.select().from(titles).where(and(...conds)).orderBy(desc(titles.addedAt), asc(titles.id)).limit(PAGE).offset(skip).all()
-    return c.json({ metas: rows.map(metaPreview) })
+    return c.json({ metas: rows.map((t) => metaPreview(t, artFor(c, t))) })
   }
   // The last path segment keeps its `.json`, so it is stripped here.
   app.get('/:key/catalog/:type/:file', (c) => catalog(c, c.req.param('file').replace(/\.json$/, ''), undefined))
@@ -159,21 +163,22 @@ export function addonRoutes(deps: AppDeps) {
     if (!id || id.season !== null || (type !== 'movie' && type !== 'series')) return c.json({ meta: null }, 404)
     const [t] = lookup(a.libIds, id, type)
     if (!t) return c.json({ meta: null }, 404)
+    const art = artFor(c, t)
     const meta: Record<string, unknown> = {
-      ...metaPreview(t),
-      background: t.background ?? undefined,
+      ...metaPreview(t, art),
+      background: t.background ? art('background.jpg') : undefined,
       description: t.overview ?? undefined,
     }
     if (t.type === 'movie') {
       meta.behaviorHints = { defaultVideoId: titleId(t) }
     } else {
-      meta.videos = seriesVideos(t)
+      meta.videos = seriesVideos(t, art)
     }
     return c.json({ meta })
   })
 
   /** Episodes we have files for, named from stored metadata when known. */
-  const seriesVideos = (t: TitleRow) => {
+  const seriesVideos = (t: TitleRow, art: (file: string) => string) => {
     const files = db
       .select({ season: mediaFiles.season, episode: mediaFiles.episode, episodeEnd: mediaFiles.episodeEnd })
       .from(mediaFiles)
@@ -198,7 +203,7 @@ export function addonRoutes(deps: AppDeps) {
           season,
           episode,
           released: e?.released ?? undefined,
-          thumbnail: e?.thumbnail ?? undefined,
+          thumbnail: e?.thumbnail ? art(`s${season}e${episode}.jpg`) : undefined,
           overview: e?.overview ?? undefined,
         }
       })
@@ -275,18 +280,45 @@ export function addonRoutes(deps: AppDeps) {
     const linked = rawId.startsWith('lms:') ? [] : await deps.links.addonSubtitles(type, rawId, c.req.param('extra'))
     return c.json({ subtitles: [...own, ...linked] })
   }
+  /**
+   * A title's picture from the local copy, saved on first request. If it
+   * can't be had, the app is sent to the catalogue's own address instead.
+   */
+  app.on(['GET', 'HEAD'], '/:key/art/:titleId/:file', async (c) => {
+    const a = auth(c)
+    if (!a) return unauthorized(c)
+    const t = a.libIds.length
+      ? db.select().from(titles).where(and(eq(titles.publicId, c.req.param('titleId')), inArray(titles.libraryId, a.libIds))).get()
+      : undefined
+    if (!t) return c.json({ err: 'Not found.' }, 404)
+    const file = c.req.param('file')
+    let source: string | null = null
+    if (file === 'poster.jpg') source = t.poster
+    else if (file === 'background.jpg') source = t.background
+    else {
+      const m = /^s(\d{1,4})e(\d{1,4})\.jpg$/.exec(file)
+      if (m) source = db.select({ t: episodes.thumbnail }).from(episodes).where(and(eq(episodes.titleId, t.id), eq(episodes.season, Number(m[1])), eq(episodes.episode, Number(m[2])))).get()?.t ?? null
+    }
+    if (!source) return c.json({ err: 'Not found.' }, 404)
+    const img = await deps.artwork.get(source)
+    if (!img) return /^https?:\/\//i.test(source) ? c.redirect(source, 302) : c.json({ err: 'Not found.' }, 404)
+    const headers = { 'content-type': img.type, 'content-length': String(img.size), 'cache-control': 'private, max-age=604800', 'x-content-type-options': 'nosniff' }
+    if (c.req.method === 'HEAD') return c.body(null, 200, headers)
+    return c.body(new Uint8Array(fs.readFileSync(img.file)), 200, headers)
+  })
+
   app.get('/:key/subtitles/:type/:id/:extra', subtitlesHandler)
   app.get('/:key/subtitles/:type/:id', subtitlesHandler)
 
   return app
 }
 
-function metaPreview(t: TitleRow) {
+function metaPreview(t: TitleRow, art: (file: string) => string) {
   return {
     id: t.imdbId ?? `lms:${t.publicId}`,
     type: stremioType(t.type),
     name: t.name,
-    poster: t.poster ?? undefined,
+    poster: t.poster ? art('poster.jpg') : undefined,
     posterShape: 'poster' as const,
     releaseInfo: t.releaseInfo ?? (t.year ? String(t.year) : undefined),
     genres: t.genres ? (JSON.parse(t.genres) as string[]) : undefined,

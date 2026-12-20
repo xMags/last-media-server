@@ -14,6 +14,7 @@ import { MusicScanner } from './library/music.js'
 import { Scanner } from './library/scanner.js'
 import { ScanScheduler } from './library/scheduler.js'
 import { LinkedServices } from './links/service.js'
+import { ArtworkCache } from './metadata/artwork.js'
 import { createCinemeta } from './metadata/cinemeta.js'
 import { createLogger } from './log.js'
 import { VERSION } from './version.js'
@@ -27,7 +28,8 @@ function main(): void {
   const secret = loadOrCreateSecret(env.configDir)
   const now = () => new Date()
   const metadata = createCinemeta(log)
-  const scanner = new Scanner({ db: database.db, log, prober: createFfprobe(), metadata, now, music: new MusicScanner(database.db, log, now) })
+  const artwork = new ArtworkCache(path.join(env.configDir, 'artwork'), log)
+  const scanner = new Scanner({ db: database.db, log, prober: createFfprobe(), metadata, now, artwork, music: new MusicScanner(database.db, log, now) })
   const deps: AppDeps = {
     db: database.db,
     env,
@@ -37,6 +39,7 @@ function main(): void {
     now,
     scanner,
     metadata,
+    artwork,
     links: new LinkedServices({ db: database.db, secret, log, now }),
     onConfigChanged: () => scheduler.refresh(),
     // Docker copies the console next to the server; in a checkout it sits in apps/web.

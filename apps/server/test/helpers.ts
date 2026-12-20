@@ -13,6 +13,7 @@ import { Scanner } from '../src/library/scanner.js'
 import type { FetchLike } from '../src/links/http.js'
 import { LinkedServices } from '../src/links/service.js'
 import { silentLogger } from '../src/log.js'
+import { ArtworkCache } from '../src/metadata/artwork.js'
 import { type MetadataProvider, noMetadata } from '../src/metadata/provider.js'
 
 const cleanups: Array<() => void> = []
@@ -32,7 +33,8 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
   const database = openDb(path.join(dir, 'lms.db'))
   const now = opts.now ?? (() => new Date())
   const metadata = opts.metadata ?? noMetadata
-  const scanner = new Scanner({ db: database.db, log: silentLogger, prober: opts.prober ?? (async () => null), metadata, now, music: new MusicScanner(database.db, silentLogger, now, opts.tagReader) })
+  const artwork = new ArtworkCache(path.join(dir, 'artwork'), silentLogger, opts.fetch ?? (async () => new Response(null, { status: 404 })))
+  const scanner = new Scanner({ db: database.db, log: silentLogger, prober: opts.prober ?? (async () => null), metadata, now, artwork, music: new MusicScanner(database.db, silentLogger, now, opts.tagReader) })
   cleanups.push(() => {
     database.close()
     fs.rmSync(dir, { recursive: true, force: true })
@@ -48,6 +50,7 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
     now,
     scanner,
     metadata,
+    artwork,
     links: new LinkedServices({ db: database.db, secret, log: silentLogger, now, fetch: opts.fetch }),
     onConfigChanged: () => {},
     webDir: opts.webDir ?? null,

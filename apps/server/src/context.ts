@@ -9,6 +9,7 @@ import type { Db } from './db/client.js'
 import type { Scanner } from './library/scanner.js'
 import type { LinkedServices } from './links/service.js'
 import type { Logger } from './log.js'
+import type { ArtworkCache } from './metadata/artwork.js'
 import type { MetadataProvider } from './metadata/provider.js'
 
 /** Everything the HTTP layer needs, passed in explicitly so tests can build their own. */
@@ -21,6 +22,8 @@ export interface AppDeps {
   now: () => Date
   scanner: Scanner
   metadata: MetadataProvider
+  /** Local copies of catalogue artwork in the config folder. */
+  artwork: ArtworkCache
   /** Other servers the owner linked; their results are merged into ours. */
   links: LinkedServices
   /** Folder with the built admin console, or null to serve the API alone. */

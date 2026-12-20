@@ -5,6 +5,7 @@ import { newPublicId } from '../auth/tokens.js'
 import type { Db } from '../db/client.js'
 import { episodes, libraries, libraryFolders, mediaFiles, subtitles, titles } from '../db/schema.js'
 import type { Logger } from '../log.js'
+import type { ArtworkCache } from '../metadata/artwork.js'
 import { pickCandidate } from '../metadata/cinemeta.js'
 import type { MetaDetail, MetadataProvider } from '../metadata/provider.js'
 import {
@@ -49,6 +50,8 @@ export interface ScannerDeps {
   metadata: MetadataProvider
   now: () => Date
   music?: KindScanner
+  /** Saves posters and backgrounds locally after lookups. */
+  artwork?: ArtworkCache
 }
 
 interface DirEntry {
@@ -170,6 +173,7 @@ export class Scanner {
       progress.total = null
       await this.fetchMetadata(lib, signal)
       this.refreshStatuses(lib.id)
+      this.refreshArtwork(lib.id)
     }
 
     db.update(libraries)
@@ -358,6 +362,26 @@ export class Scanner {
         }
       }
     })
+  }
+
+  /**
+   * Starts saving this library's posters and backgrounds (episode stills are
+   * saved when first asked for), then removes saved files nothing uses.
+   * Runs in the background; a failed picture is just fetched later.
+   */
+  refreshArtwork(libraryId: number): void {
+    const cache = this.deps.artwork
+    if (!cache) return
+    const { db } = this.deps
+    const rows = db.select({ poster: titles.poster, background: titles.background }).from(titles).where(eq(titles.libraryId, libraryId)).all()
+    const wanted = rows.flatMap((r) => [r.poster, r.background]).filter((u): u is string => !!u)
+    void cache.warm(wanted).then(() => {
+      const all = db.select({ poster: titles.poster, background: titles.background }).from(titles).all()
+      const stills = db.select({ t: episodes.thumbnail }).from(episodes).where(isNotNull(episodes.thumbnail)).all()
+      const inUse = [...all.flatMap((r) => [r.poster, r.background]), ...stills.map((s) => s.t)].filter((u): u is string => !!u)
+      const removed = cache.prune(inUse)
+      if (removed) this.deps.log.info('Removed unused artwork', { files: removed })
+    }).catch((err: unknown) => this.deps.log.debug('Artwork cleanup skipped', { error: (err as Error).message }))
   }
 
   /** Files of titles without a match need attention; files whose title got one no longer do. */
