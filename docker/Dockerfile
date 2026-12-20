@@ -24,9 +24,9 @@ ENV NODE_ENV=production \
     LMS_PORT=4810
 WORKDIR /app
 # ffprobe reads resolution, codecs and audio tracks; nothing is transcoded.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg \
- && rm -rf /var/lib/apt/lists/*
+# One static binary (FFmpeg 7.1.1), pinned by digest, instead of Debian's
+# ffmpeg package and the ~700 MB of codec libraries it brings.
+COPY --from=mwader/static-ffmpeg:7.1.1@sha256:11a44711684c0b9f754c047dcd64235b8b52deab251bd0e0a86f22faa160749c /ffprobe /usr/local/bin/ffprobe
 COPY --from=build /out ./
 RUN mkdir -p /config /media && chown node:node /config
 USER node
