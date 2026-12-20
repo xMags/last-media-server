@@ -6,10 +6,15 @@ WORKDIR /src
 RUN npm install -g pnpm@10.34.5
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
 COPY apps/server/package.json apps/server/
-RUN pnpm install --frozen-lockfile --filter @lms/server...
+COPY apps/web/package.json apps/web/
+RUN pnpm install --frozen-lockfile --filter @lms/server... --filter @lms/web...
 COPY apps/server apps/server
+COPY apps/web apps/web
+# The console is plain static files; they sit in /app/public next to the server.
 RUN pnpm --filter @lms/server build \
- && pnpm --filter @lms/server deploy --prod --legacy /out
+ && pnpm --filter @lms/web build \
+ && pnpm --filter @lms/server deploy --prod --legacy /out \
+ && cp -r apps/web/dist /out/public
 
 # Run: a non-root user, the database and secrets in /config, media read only in /media.
 FROM node:24-bookworm-slim

@@ -8,6 +8,7 @@ import { SetupCode } from './auth/setupCode.js'
 import { loadEnv } from './config/env.js'
 import type { AppDeps } from './context.js'
 import { openDb } from './db/client.js'
+import { findWebDir } from './http/static.js'
 import { createFfprobe } from './library/probe.js'
 import { Scanner } from './library/scanner.js'
 import { ScanScheduler } from './library/scheduler.js'
@@ -35,6 +36,12 @@ function main(): void {
     scanner,
     metadata,
     onConfigChanged: () => scheduler.refresh(),
+    // Docker copies the console next to the server; in a checkout it sits in apps/web.
+    webDir: findWebDir([
+      process.env.LMS_WEB_DIR,
+      path.resolve(import.meta.dirname, '../public'),
+      path.resolve(import.meta.dirname, '../../web/dist'),
+    ]),
   }
   const scheduler = new ScanScheduler(database.db, scanner, log, now)
 

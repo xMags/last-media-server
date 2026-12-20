@@ -22,7 +22,7 @@ export const SETUP_CODE = 'ABCD2345'
 /** Test responses: JSON bodies are loosely typed, the assertions check their shape. */
 export type TestResponse = Omit<Response, 'json'> & { json(): Promise<any> }
 
-export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober } = {}) {
+export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lms-test-'))
   const mediaRoot = path.join(dir, 'media')
   fs.mkdirSync(mediaRoot)
@@ -45,6 +45,7 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
     scanner,
     metadata,
     onConfigChanged: () => {},
+    webDir: opts.webDir ?? null,
   }
   const app = createApp(deps)
 

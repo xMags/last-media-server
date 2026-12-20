@@ -14,6 +14,7 @@ import { setupRoutes } from './admin/setup.js'
 import { userRoutes } from './admin/users.js'
 import type { AppDeps, AppEnv } from './context.js'
 import { ApiError, handleError } from './http/errors.js'
+import { consoleHandler } from './http/static.js'
 import { VERSION } from './version.js'
 
 export function createApp(deps: AppDeps) {
@@ -43,6 +44,15 @@ export function createApp(deps: AppDeps) {
   app.route('/api', api)
   app.route('/media', mediaRoutes(deps))
   app.route('/addon', addonRoutes(deps))
+
+  // The admin console: every other GET is one of its pages or files.
+  const serveConsole = deps.webDir ? consoleHandler(deps.webDir) : null
+  app.on(['GET', 'HEAD'], '*', (c) => {
+    const p = c.req.path
+    if (p === '/api' || /^\/(api|media|addon)\//.test(p)) throw new ApiError(404, 'not_found', 'No such endpoint.')
+    if (!serveConsole) return c.text('The admin console is not built. Run pnpm build.', 404)
+    return serveConsole(c)
+  })
 
   app.onError((err, c) => handleError(err, c, deps.log))
   return app

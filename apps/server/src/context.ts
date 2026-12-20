@@ -18,6 +18,8 @@ export interface AppDeps {
   now: () => Date
   scanner: Scanner
   metadata: MetadataProvider
+  /** Folder with the built admin console, or null to serve the API alone. */
+  webDir: string | null
   /** Called after libraries or settings change, so folder watching can follow. */
   onConfigChanged: () => void
 }
