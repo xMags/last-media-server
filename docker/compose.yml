@@ -1,0 +1,23 @@
+# Last Media Server
+#
+#   docker compose -f docker/compose.yml up -d
+#   docker logs last-media-server      # shows the one-time setup code
+#
+# Point MEDIA_DIR at the folder that holds your films, TV and music
+# (for example MEDIA_DIR=/srv/media). It is mounted read only.
+services:
+  last-media-server:
+    image: last-media-server:local
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: last-media-server
+    restart: unless-stopped
+    ports:
+      - "4810:4810"
+    volumes:
+      - lms-config:/config
+      - ${MEDIA_DIR:-./media}:/media:ro
+
+volumes:
+  lms-config:

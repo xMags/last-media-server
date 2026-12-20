@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+
+# Build: install, compile, then copy out only the production files.
+FROM node:24-bookworm-slim AS build
+WORKDIR /src
+RUN npm install -g pnpm@10.34.5
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY apps/server/package.json apps/server/
+RUN pnpm install --frozen-lockfile --filter @lms/server...
+COPY apps/server apps/server
+RUN pnpm --filter @lms/server build \
+ && pnpm --filter @lms/server deploy --prod --legacy /out
+
+# Run: a non-root user, the database and secrets in /config, media read only in /media.
+FROM node:24-bookworm-slim
+ENV NODE_ENV=production \
+    LMS_CONFIG_DIR=/config \
+    LMS_MEDIA_ROOT=/media \
+    LMS_PORT=4810
+WORKDIR /app
+COPY --from=build /out ./
+RUN mkdir -p /config /media && chown node:node /config
+USER node
+EXPOSE 4810
+VOLUME /config
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.LMS_PORT||4810)+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+CMD ["node", "dist/index.js"]
