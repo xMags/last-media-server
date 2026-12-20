@@ -96,7 +96,7 @@ export function LinkedPage() {
 
       <section className="box">
         {links.data && links.data.length === 0 ? (
-          <div className="empty">Nothing linked yet. Link a video add-on to add its streams to Halo, or another music provider to add its songs to Last Music Player.</div>
+          <div className="empty">Nothing linked yet. Link a video add-on to pass its catalogues, details, streams and subtitles on to Halo, or another music provider to add its songs to Last Music Player.</div>
         ) : (
           <div className="table-wrap">
             <table className="t" style={{ minWidth: 900 }}>
