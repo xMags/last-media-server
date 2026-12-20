@@ -27,10 +27,11 @@ export function overviewRoutes(deps: AppDeps) {
     const attention = db.select({ n: count() }).from(mediaFiles).where(eq(mediaFiles.status, 'unmatched')).get()?.n ?? 0
 
     const recent = db
-      .select({ file: mediaFiles, title: titles, library: libraries })
+      .select({ file: mediaFiles, title: titles, library: libraries, track: tracks })
       .from(mediaFiles)
       .innerJoin(libraries, eq(libraries.id, mediaFiles.libraryId))
       .leftJoin(titles, eq(titles.id, mediaFiles.titleId))
+      .leftJoin(tracks, eq(tracks.mediaFileId, mediaFiles.id))
       .where(ne(mediaFiles.status, 'ignored'))
       .orderBy(desc(mediaFiles.addedAt))
       .limit(8)
@@ -55,9 +56,9 @@ export function overviewRoutes(deps: AppDeps) {
         const ep = r.file.episode !== null ? ` · S${r.file.season} E${r.file.episode}` : ''
         return {
           id: r.file.publicId,
-          title: r.title ? `${r.title.name}${ep}` : r.file.path.split(/[\\/]/).pop(),
+          title: r.title ? `${r.title.name}${ep}` : r.track ? `${r.track.title}` : r.file.path.split(/[\\/]/).pop(),
           library: r.library.name,
-          quality: qualityLabel(probe),
+          quality: qualityLabel(probe) ?? audioLabel(r.track),
           bytes: r.file.size,
           addedAt: r.file.addedAt.toISOString(),
         }
@@ -66,4 +67,11 @@ export function overviewRoutes(deps: AppDeps) {
   })
 
   return app
+}
+
+/** `FLAC · 44.1 kHz` for a track, from its tags; null when nothing is known. */
+function audioLabel(t: { codec: string | null; sampleRate: number | null } | null): string | null {
+  if (!t?.codec) return null
+  const rate = t.sampleRate ? ` · ${Number((t.sampleRate / 1000).toFixed(1))} kHz` : ''
+  return `${t.codec.toUpperCase()}${rate}`
 }
