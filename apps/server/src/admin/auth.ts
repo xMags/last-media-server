@@ -9,7 +9,7 @@ import { type AppDeps, type AppEnv, clientIp } from '../context.js'
 import { users } from '../db/schema.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
-import { requireOwner, setSessionCookie } from './middleware.js'
+import { requireOwner, requireSession, setSessionCookie } from './middleware.js'
 
 const LoginBody = z.object({
   name: z.string().trim().min(1).max(64),
@@ -67,7 +67,7 @@ export function authRoutes(deps: AppDeps) {
     return c.body(null, 204)
   })
 
-  app.get('/me', requireOwner(deps), (c) => {
+  app.get('/me', requireSession(deps), (c) => {
     const user = c.get('user')
     return c.json({ name: user.name, role: user.role })
   })

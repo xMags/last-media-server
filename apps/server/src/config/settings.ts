@@ -19,7 +19,22 @@ export const SETTINGS = {
   tmdbKey: { schema: z.string().trim().max(256), default: '' },
   /** Whether a reverse proxy or tunnel on the home network forwards requests here; see http/clientAddress.ts. */
   behindProxy: { schema: z.boolean(), default: false },
+  /*
+   * Single sign-on for members (auth/sso.ts). Written only through /api/sso/config,
+   * which tests the provider first and seals the client secret.
+   */
+  ssoEnabled: { schema: z.boolean(), default: false },
+  /** OpenID Connect issuer, e.g. https://auth.example.com/application/o/media/. */
+  ssoIssuer: { schema: z.union([z.literal(''), z.string().url().max(512).regex(/^https?:\/\//)]), default: '' },
+  ssoClientId: { schema: z.string().trim().max(512), default: '' },
+  /** Sealed with the server secret (auth/crypto.ts); never sent to the console. */
+  ssoClientSecret: { schema: z.string().max(4096), default: '' },
+  /** Shown on the sign-in button: "Sign in with <label>". */
+  ssoLabel: { schema: z.string().trim().min(1).max(40), default: 'single sign-on' },
 } as const
+
+/** Settings the generic settings route may not touch. */
+export const SSO_SETTING_KEYS = ['ssoEnabled', 'ssoIssuer', 'ssoClientId', 'ssoClientSecret', 'ssoLabel'] as const satisfies readonly SettingKey[]
 
 export type SettingKey = keyof typeof SETTINGS
 export type SettingValue<K extends SettingKey> = z.infer<(typeof SETTINGS)[K]['schema']>

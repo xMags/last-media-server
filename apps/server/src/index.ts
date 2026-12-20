@@ -5,6 +5,7 @@ import { createApp } from './app.js'
 import { ownerExists } from './admin/setup.js'
 import { loadOrCreateSecret } from './auth/secret.js'
 import { SetupCode } from './auth/setupCode.js'
+import { SsoService } from './auth/sso.js'
 import { loadEnv } from './config/env.js'
 import type { AppDeps } from './context.js'
 import { openDb } from './db/client.js'
@@ -41,6 +42,7 @@ function main(): void {
     metadata,
     artwork,
     links: new LinkedServices({ db: database.db, secret, log, now }),
+    sso: new SsoService({ db: database.db, secret, log }),
     onConfigChanged: () => scheduler.refresh(),
     // Docker copies the console next to the server; in a checkout it sits in apps/web.
     webDir: findWebDir([

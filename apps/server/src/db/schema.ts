@@ -13,7 +13,7 @@ export const users = sqliteTable(
     publicId: text('public_id').notNull().unique(),
     name: text('name').notNull(),
     role: text('role', { enum: ['owner', 'member'] }).notNull(),
-    /** Argon2id PHC string. Only the owner signs in to the console, so members have none. */
+    /** Argon2id PHC string. Only the owner has one; members sign in through single sign-on. */
     passwordHash: text('password_hash'),
     allLibraries: integer('all_libraries', { mode: 'boolean' }).notNull().default(true),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
@@ -70,6 +70,41 @@ export const accessKeys = sqliteTable(
   },
   (t) => [index('access_keys_user').on(t.userId)],
 )
+
+/**
+ * A member's account at the owner's sign-on provider. Matched on issuer and
+ * subject only: those are what the provider guarantees stable and unique.
+ * The email is shown to the owner and never used to match.
+ */
+export const userIdentities = sqliteTable(
+  'user_identities',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    userId: integer('user_id')
+      .notNull()
+      .unique()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    issuer: text('issuer').notNull(),
+    subject: text('subject').notNull(),
+    email: text('email'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+    lastUsedAt: integer('last_used_at', { mode: 'timestamp_ms' }),
+  },
+  (t) => [uniqueIndex('user_identities_account').on(t.issuer, t.subject)],
+)
+
+/** One-time links that let a member bind their sign-on account. At most one live invite per member. */
+export const invites = sqliteTable('invites', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  userId: integer('user_id')
+    .notNull()
+    .unique()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  /** SHA-256 of the token; the token itself is only in the link. */
+  tokenHash: text('token_hash').notNull().unique(),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+})
 
 export const LIBRARY_KINDS = ['movies', 'shows', 'music'] as const
 export type LibraryKind = (typeof LIBRARY_KINDS)[number]

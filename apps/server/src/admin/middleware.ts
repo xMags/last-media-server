@@ -4,12 +4,15 @@ import { SESSION_COOKIE, SESSION_TTL_MS, resolveSession } from '../auth/sessions
 import type { AppDeps, AppEnv } from '../context.js'
 import { ApiError } from '../http/errors.js'
 
-/** Only the owner has console access; members use keys in their apps. */
-export function requireOwner(deps: AppDeps): MiddlewareHandler<AppEnv> {
+/**
+ * Anyone signed in to the console: the owner, or a member who came in through
+ * single sign-on. Members reach only their own page (admin/me.ts).
+ */
+export function requireSession(deps: AppDeps): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const token = getCookie(c, SESSION_COOKIE)
     const resolved = token ? resolveSession(deps.db, token, deps.now()) : null
-    if (!resolved || resolved.user.role !== 'owner') {
+    if (!resolved) {
       if (token) deleteCookie(c, SESSION_COOKIE, { path: '/' })
       throw new ApiError(401, 'signed_out', 'Sign in to continue.')
     }
@@ -17,6 +20,16 @@ export function requireOwner(deps: AppDeps): MiddlewareHandler<AppEnv> {
     c.set('sessionId', resolved.sessionId)
     await next()
   }
+}
+
+/** The owner only. A signed-in member gets 403, not 401, so the console doesn't treat it as signed out. */
+export function requireOwner(deps: AppDeps): MiddlewareHandler<AppEnv> {
+  const session = requireSession(deps)
+  return (c, next) =>
+    session(c, async () => {
+      if (c.get('user').role !== 'owner') throw new ApiError(403, 'owner_only', 'Only the owner can do that.')
+      await next()
+    })
 }
 
 export function setSessionCookie(c: Context, token: string): void {
@@ -34,7 +47,7 @@ export function setSessionCookie(c: Context, token: string): void {
  * Secure flag; a forged header can't widen access, at worst it breaks that
  * client's own sign-in.
  */
-function isHttps(c: Context): boolean {
+export function isHttps(c: Context): boolean {
   return new URL(c.req.url).protocol === 'https:' || c.req.header('x-forwarded-proto') === 'https'
 }
 

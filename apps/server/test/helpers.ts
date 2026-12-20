@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach } from 'vitest'
 import { createApp } from '../src/app.js'
 import { SetupCode } from '../src/auth/setupCode.js'
+import { type SsoFetch, SsoService } from '../src/auth/sso.js'
 import type { Env } from '../src/config/env.js'
 import type { AppDeps } from '../src/context.js'
 import { openDb } from '../src/db/client.js'
@@ -26,7 +27,7 @@ export const SETUP_CODE = 'ABCD2345'
 /** Test responses: JSON bodies are loosely typed, the assertions check their shape. */
 export type TestResponse = Omit<Response, 'json'> & { json(): Promise<any> }
 
-export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike } = {}) {
+export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike; ssoFetch?: SsoFetch } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lms-test-'))
   const mediaRoot = path.join(dir, 'media')
   fs.mkdirSync(mediaRoot)
@@ -52,6 +53,7 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
     metadata,
     artwork,
     links: new LinkedServices({ db: database.db, secret, log: silentLogger, now, fetch: opts.fetch }),
+    sso: new SsoService({ db: database.db, secret, log: silentLogger, fetch: opts.ssoFetch }),
     onConfigChanged: () => {},
     webDir: opts.webDir ?? null,
   }

@@ -14,6 +14,8 @@ import { subsonicRoutes } from './surfaces/subsonic.js'
 import { keyRoutes } from './admin/keys.js'
 import { sameOriginWrites } from './admin/middleware.js'
 import { setupRoutes } from './admin/setup.js'
+import { meRoutes } from './admin/me.js'
+import { ssoRoutes } from './admin/sso.js'
 import { userRoutes } from './admin/users.js'
 import type { AppDeps, AppEnv } from './context.js'
 import { ApiError, handleError } from './http/errors.js'
@@ -33,6 +35,8 @@ export function createApp(deps: AppDeps) {
   api.use('*', sameOriginWrites())
   api.route('/setup', setupRoutes(deps))
   api.route('/auth', authRoutes(deps))
+  api.route('/sso', ssoRoutes(deps))
+  api.route('/me', meRoutes(deps))
   api.route('/users', userRoutes(deps))
   api.route('/keys', keyRoutes(deps))
   api.route('/libraries', libraryRoutes(deps))

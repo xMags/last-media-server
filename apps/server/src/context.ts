@@ -11,6 +11,7 @@ import type { LinkedServices } from './links/service.js'
 import type { Logger } from './log.js'
 import type { ArtworkCache } from './metadata/artwork.js'
 import type { MetadataProvider } from './metadata/provider.js'
+import type { SsoService } from './auth/sso.js'
 
 /** Everything the HTTP layer needs, passed in explicitly so tests can build their own. */
 export interface AppDeps {
@@ -26,6 +27,8 @@ export interface AppDeps {
   artwork: ArtworkCache
   /** Other servers the owner linked; their results are merged into ours. */
   links: LinkedServices
+  /** Members' single sign-on through the owner's OpenID Connect provider. */
+  sso: SsoService
   /** Folder with the built admin console, or null to serve the API alone. */
   webDir: string | null
   /** Called after libraries or settings change, so folder watching can follow. */

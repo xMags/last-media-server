@@ -23,6 +23,7 @@
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.27",
     "music-metadata": "^13.6.2",
+    "openid-client": "^6.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
