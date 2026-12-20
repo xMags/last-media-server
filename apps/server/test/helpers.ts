@@ -10,6 +10,8 @@ import { openDb } from '../src/db/client.js'
 import type { Prober } from '../src/library/probe.js'
 import { MusicScanner, type TagReader } from '../src/library/music.js'
 import { Scanner } from '../src/library/scanner.js'
+import type { FetchLike } from '../src/links/http.js'
+import { LinkedServices } from '../src/links/service.js'
 import { silentLogger } from '../src/log.js'
 import { type MetadataProvider, noMetadata } from '../src/metadata/provider.js'
 
@@ -23,7 +25,7 @@ export const SETUP_CODE = 'ABCD2345'
 /** Test responses: JSON bodies are loosely typed, the assertions check their shape. */
 export type TestResponse = Omit<Response, 'json'> & { json(): Promise<any> }
 
-export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader } = {}) {
+export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lms-test-'))
   const mediaRoot = path.join(dir, 'media')
   fs.mkdirSync(mediaRoot)
@@ -36,15 +38,17 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
     fs.rmSync(dir, { recursive: true, force: true })
   })
   const env: Env = { configDir: dir, mediaRoot, host: '127.0.0.1', port: 0, logLevel: 'error' }
+  const secret = Buffer.alloc(32, 7)
   const deps: AppDeps = {
     db: database.db,
     env,
-    secret: Buffer.alloc(32, 7),
+    secret,
     setupCode: new SetupCode(SETUP_CODE),
     log: silentLogger,
     now,
     scanner,
     metadata,
+    links: new LinkedServices({ db: database.db, secret, log: silentLogger, now, fetch: opts.fetch }),
     onConfigChanged: () => {},
     webDir: opts.webDir ?? null,
   }

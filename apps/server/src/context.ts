@@ -5,6 +5,7 @@ import type { UserRow } from './auth/sessions.js'
 import type { Env } from './config/env.js'
 import type { Db } from './db/client.js'
 import type { Scanner } from './library/scanner.js'
+import type { LinkedServices } from './links/service.js'
 import type { Logger } from './log.js'
 import type { MetadataProvider } from './metadata/provider.js'
 
@@ -18,6 +19,8 @@ export interface AppDeps {
   now: () => Date
   scanner: Scanner
   metadata: MetadataProvider
+  /** Other servers the owner linked; their results are merged into ours. */
+  links: LinkedServices
   /** Folder with the built admin console, or null to serve the API alone. */
   webDir: string | null
   /** Called after libraries or settings change, so folder watching can follow. */

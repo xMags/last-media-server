@@ -13,6 +13,7 @@ import { createFfprobe } from './library/probe.js'
 import { MusicScanner } from './library/music.js'
 import { Scanner } from './library/scanner.js'
 import { ScanScheduler } from './library/scheduler.js'
+import { LinkedServices } from './links/service.js'
 import { createCinemeta } from './metadata/cinemeta.js'
 import { createLogger } from './log.js'
 import { VERSION } from './version.js'
@@ -36,6 +37,7 @@ function main(): void {
     now,
     scanner,
     metadata,
+    links: new LinkedServices({ db: database.db, secret, log, now }),
     onConfigChanged: () => scheduler.refresh(),
     // Docker copies the console next to the server; in a checkout it sits in apps/web.
     webDir: findWebDir([

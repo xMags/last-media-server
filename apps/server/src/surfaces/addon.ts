@@ -233,11 +233,12 @@ export function addonRoutes(deps: AppDeps) {
       }))
   }
 
-  app.get('/:key/stream/:type/:id', (c) => {
+  app.get('/:key/stream/:type/:id', async (c) => {
     const a = auth(c)
     if (!a) return unauthorized(c)
     const type = c.req.param('type') as StremioType
-    const files = filesFor(a.libIds, type, c.req.param('id').replace(/\.json$/, ''))
+    const rawId = c.req.param('id').replace(/\.json$/, '')
+    const files = filesFor(a.libIds, type, rawId)
     const origin = publicOrigin(c)
     const sid = serverId(deps.secret)
     const name = getSetting(db, 'serverName')
@@ -258,15 +259,21 @@ export function addonRoutes(deps: AppDeps) {
         },
       }
     })
-    return c.json({ streams })
+    // Linked add-ons come after the owner's own files; their addresses are passed through as given.
+    // `lms:` ids are this server's own; no other service could know them.
+    const linked = rawId.startsWith('lms:') ? [] : await deps.links.addonStreams(type, rawId)
+    return c.json({ streams: [...streams, ...linked] })
   })
 
-  const subtitlesHandler = (c: Context) => {
+  const subtitlesHandler = async (c: Context) => {
     const a = auth(c)
     if (!a) return unauthorized(c)
     const type = c.req.param('type') as StremioType
-    const files = filesFor(a.libIds, type, (c.req.param('id') ?? '').replace(/\.json$/, ''))
-    return c.json({ subtitles: subtitleList(publicOrigin(c), a.key.publicId, files.map((f) => f.id)) })
+    const rawId = (c.req.param('id') ?? '').replace(/\.json$/, '')
+    const files = filesFor(a.libIds, type, rawId)
+    const own = subtitleList(publicOrigin(c), a.key.publicId, files.map((f) => f.id))
+    const linked = rawId.startsWith('lms:') ? [] : await deps.links.addonSubtitles(type, rawId, c.req.param('extra'))
+    return c.json({ subtitles: [...own, ...linked] })
   }
   app.get('/:key/subtitles/:type/:id/:extra', subtitlesHandler)
   app.get('/:key/subtitles/:type/:id', subtitlesHandler)

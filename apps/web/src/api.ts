@@ -86,6 +86,19 @@ export interface User {
   lastActiveAt: string | null
 }
 
+export interface LinkedService {
+  id: string
+  kind: 'addon' | 'provider'
+  name: string
+  address: string
+  hasToken: boolean
+  enabled: boolean
+  status: 'online' | 'error' | 'paused' | 'unknown'
+  lastError: string | null
+  lastCheckAt: string | null
+  createdAt: string
+}
+
 export type KeyApp = 'halo' | 'lmp' | 'subsonic' | 'any'
 
 export interface AccessKey {

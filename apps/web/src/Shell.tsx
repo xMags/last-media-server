@@ -4,6 +4,7 @@ import * as I from './icons'
 import { AttentionPage } from './pages/Attention'
 import { ConnectPage } from './pages/Connect'
 import { LibrariesPage } from './pages/Libraries'
+import { LinkedPage } from './pages/Linked'
 import { OverviewPage } from './pages/Overview'
 import { SettingsPage } from './pages/Settings'
 import { UsersPage } from './pages/Users'
@@ -16,6 +17,7 @@ const PAGES = {
   '/attention': AttentionPage,
   '/users': UsersPage,
   '/connect': ConnectPage,
+  '/linked': LinkedPage,
   '/settings': SettingsPage,
 } as const
 
@@ -54,6 +56,7 @@ export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           {nav('/users', 'Users and keys', <I.Users />)}
           {nav('/connect', 'Connect apps', <I.Link />)}
           <div className="nav-group">Server</div>
+          {nav('/linked', 'Linked services', <I.Share />)}
           {nav('/settings', 'Settings', <I.Sliders />)}
           <div className="nav-foot">
             <div className="row" style={{ gap: 8, fontSize: 12.5, color: 'var(--text-3)' }}>

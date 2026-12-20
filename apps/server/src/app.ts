@@ -8,6 +8,7 @@ import { overviewRoutes } from './admin/overview.js'
 import { settingsRoutes } from './admin/settings.js'
 import { mediaRoutes } from './media/routes.js'
 import { addonRoutes } from './surfaces/addon.js'
+import { linkRoutes } from './admin/links.js'
 import { providerRoutes } from './surfaces/provider.js'
 import { subsonicRoutes } from './surfaces/subsonic.js'
 import { keyRoutes } from './admin/keys.js'
@@ -40,6 +41,7 @@ export function createApp(deps: AppDeps) {
   api.route('/metadata', metadataRoutes(deps))
   api.route('/overview', overviewRoutes(deps))
   api.route('/settings', settingsRoutes(deps))
+  api.route('/links', linkRoutes(deps))
   api.notFound(() => {
     throw new ApiError(404, 'not_found', 'No such endpoint.')
   })

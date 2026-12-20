@@ -298,6 +298,30 @@ export const tracks = sqliteTable(
   ],
 )
 
+/**
+ * Other servers the owner links by address. Their results are merged into
+ * ours and their streams play straight from them; this server never carries
+ * their media.
+ */
+export const LINK_KINDS = ['addon', 'provider'] as const
+export const linkedServices = sqliteTable('linked_services', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  publicId: text('public_id').notNull().unique(),
+  kind: text('kind', { enum: LINK_KINDS }).notNull(),
+  name: text('name').notNull(),
+  /** Add-ons: the base address (manifest address without /manifest.json). Providers: the base address. */
+  url: text('url').notNull(),
+  /** A provider's key, encrypted with the server secret; null when the service needs none. */
+  tokenEnc: text('token_enc'),
+  /** Add-ons: the manifest's types, resources and id prefixes, as JSON, to know what to ask it for. */
+  manifest: text('manifest'),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  lastCheckAt: integer('last_check_at', { mode: 'timestamp_ms' }),
+  /** Last failure seen when asking the service, shown to the owner; null when it answered. */
+  lastError: text('last_error'),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+}, (t) => [uniqueIndex('linked_services_kind_url').on(t.kind, t.url)])
+
 export const settings = sqliteTable('settings', {
   key: text('key').primaryKey(),
   /** JSON-encoded value. */

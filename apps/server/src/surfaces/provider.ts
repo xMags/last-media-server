@@ -23,6 +23,8 @@ import {
   tracksOfAlbum,
   tracksOfArtist,
 } from '../music/catalog.js'
+import type { ProviderTrack } from '../links/service.js'
+import type { linkedServices } from '../db/schema.js'
 import { publicOrigin, serverId } from './common.js'
 
 /**
@@ -96,23 +98,60 @@ export function providerRoutes(deps: AppDeps) {
     trackCount: a.trackCount,
   })
 
+  /**
+   * A linked provider's track as we hand it on. Its catalogue ids belong to
+   * that service, so they are dropped (the Player would ask us about them);
+   * its own artwork paths are rewritten to come through this server.
+   */
+  const linkedJson = (origin: string, link: typeof linkedServices.$inferSelect, t: ProviderTrack) => ({
+    title: t.title,
+    artist: t.artist,
+    album: t.album,
+    sourceUrl: t.sourceUrl,
+    durationMs: t.durationMs,
+    artworkUrl: deps.links.artworkFor(link, t.artworkUrl, origin),
+    provider: t.provider,
+  })
+
+  /** Our results first, then each linked provider's, without repeats or links that claim to be ours. */
+  const merge = (own: Array<{ sourceUrl: string }>, linked: Array<ReturnType<typeof linkedJson>>) => {
+    const seen = new Set(own.map((t) => t.sourceUrl))
+    const out: Array<object> = [...own]
+    for (const t of linked) {
+      if (seen.has(t.sourceUrl) || t.sourceUrl.startsWith('https://lms.invalid/' + sid + '/')) continue
+      seen.add(t.sourceUrl)
+      out.push(t)
+    }
+    return out
+  }
+
+  const isForeign = (url: string | undefined): url is string => !!url && /^https?:\/\//i.test(url) && !parseSourceUrl(sid, url)
+
   app.get('/providers', (c) => {
     auth(c)
     const capabilities = ['artist-detail-v1', 'album-detail-v1']
     return c.json({ capabilities, providers: [{ id: 'library', name: getSetting(db, 'serverName'), capabilities }] })
   })
 
-  app.get('/search', (c) => {
+  app.get('/search', async (c) => {
     const libIds = auth(c)
-    const q = (c.req.query('q') ?? '').trim()
+    const q = (c.req.query('q') ?? '').trim().slice(0, 500)
     if (!q) return c.json({ results: [] })
     const origin = publicOrigin(c)
-    return c.json({ results: searchTracks(db, libIds, q, 50).map((t) => trackJson(origin, t)) })
+    const own = searchTracks(db, libIds, q, 50).map((t) => trackJson(origin, t))
+    const linked = (await deps.links.providerSearch(q)).flatMap(({ link, tracks }) => tracks.map((t) => linkedJson(origin, link, t)))
+    return c.json({ results: merge(own, linked) })
   })
 
-  app.get('/related', (c) => {
+  app.get('/related', async (c) => {
     const libIds = auth(c)
-    const ref = parseSourceUrl(sid, c.req.query('sourceUrl'))
+    const src = c.req.query('sourceUrl')
+    if (isForeign(src)) {
+      const r = await deps.links.providerRelated(src)
+      const origin = publicOrigin(c)
+      return c.json({ results: r ? merge([], r.tracks.map((t) => linkedJson(origin, r.link, t))) : [] })
+    }
+    const ref = parseSourceUrl(sid, src)
     const seed = ref?.kind === 'track' ? trackById(db, libIds, ref.id) : undefined
     if (!seed) return c.json({ results: [] })
     const sameArtist = tracksOfArtist(db, libIds, seed.artistId, 200).filter((t) => t.id !== seed.id)
@@ -140,6 +179,13 @@ export function providerRoutes(deps: AppDeps) {
     const { url } = await readJson(c, UrlBody)
     const ref = parseSourceUrl(sid, url)
     const origin = publicOrigin(c)
+    if (!ref && isForeign(url)) {
+      const r = await deps.links.providerResolve(url)
+      if (!r) throw notFound()
+      const json = linkedJson(origin, r.link, r.track ?? { sourceUrl: url })
+      // The Player streams through us; the stream route sends it on to the linked service.
+      return c.json({ result: { ...json, streamUrl: `${origin}/v1/stream/linked?url=${encodeURIComponent(url)}` }, results: [json] })
+    }
     const list = ref?.kind === 'track' ? [trackById(db, libIds, ref.id)].filter((t) => t !== undefined) : ref?.kind === 'album' ? tracksOfAlbum(db, libIds, ref.id).slice(0, 1) : []
     const first = list[0]
     if (!first) throw notFound()
@@ -152,6 +198,11 @@ export function providerRoutes(deps: AppDeps) {
     const { url } = await readJson(c, UrlBody)
     const ref = parseSourceUrl(sid, url)
     const origin = publicOrigin(c)
+    if (!ref && isForeign(url)) {
+      const r = await deps.links.providerImport(url)
+      if (!r) throw notFound()
+      return c.json({ results: merge([], r.tracks.map((t) => linkedJson(origin, r.link, t))) })
+    }
     let list: TrackRow[] = []
     if (ref?.kind === 'album') list = tracksOfAlbum(db, libIds, ref.id)
     else if (ref?.kind === 'artist') list = tracksOfArtist(db, libIds, ref.id, 500)
@@ -162,7 +213,14 @@ export function providerRoutes(deps: AppDeps) {
 
   app.get('/lyrics', async (c) => {
     const libIds = auth(c)
-    const ref = parseSourceUrl(sid, c.req.query('sourceUrl'))
+    const src = c.req.query('sourceUrl')
+    if (isForeign(src) && deps.links.owner(src)) {
+      const query = new URL(c.req.url).searchParams
+      query.delete('access_token')
+      const raw = (await deps.links.providerLyrics(src, query.toString())) as { found?: unknown } | null
+      if (raw && typeof raw === 'object' && typeof raw.found === 'boolean') return c.json(lyricsShape(raw))
+    }
+    const ref = parseSourceUrl(sid, src)
     let track = ref?.kind === 'track' ? trackById(db, libIds, ref.id) : undefined
     if (!track) {
       const title = (c.req.query('title') ?? '').trim().toLowerCase()
@@ -183,19 +241,31 @@ export function providerRoutes(deps: AppDeps) {
   })
 
   /** The stream id is opaque to the Player; ours is `t-<track id>`, and `?url=` (the sourceUrl) also works. */
-  app.on(['GET', 'HEAD'], '/stream/:streamId', (c) => {
+  app.on(['GET', 'HEAD'], '/stream/:streamId', async (c) => {
     const libIds = auth(c)
     const streamId = decodeURIComponent(c.req.param('streamId'))
     const fromId = new RegExp(`^t-(${ID})$`).exec(streamId)?.[1]
     const ref = parseSourceUrl(sid, c.req.query('url'))
     const id = fromId ?? (ref?.kind === 'track' ? ref.id : undefined)
     const track = id ? trackById(db, libIds, id) : undefined
-    if (!track) throw notFound()
-    return serveFile(track.path, { method: c.req.method, range: c.req.header('range') })
+    if (track) return serveFile(track.path, { method: c.req.method, range: c.req.header('range') })
+    const url = c.req.query('url')
+    if (!fromId && isForeign(url)) {
+      // A linked service's track: the player is sent there, the bytes never pass through here.
+      const location = await deps.links.streamLocation(url)
+      if (location) return c.redirect(location, 302)
+    }
+    throw notFound()
   })
 
   app.on(['GET', 'HEAD'], '/artwork/:albumId', async (c) => {
     const libIds = auth(c)
+    const linkId = /^x-([0-9A-Za-z]{16})$/.exec(c.req.param('albumId'))?.[1]
+    if (linkId) {
+      const location = deps.links.artworkLocation(linkId, c.req.query('p') ?? '')
+      if (!location) throw notFound()
+      return c.redirect(location, 302)
+    }
     const res = await albumCover(db, libIds, c.req.param('albumId'), c.req.method)
     if (!res) throw notFound()
     return res
@@ -263,6 +333,27 @@ export function providerRoutes(deps: AppDeps) {
   })
 
   return app
+}
+
+/** Passes on only the lyrics fields the Player reads, with sane sizes. */
+function lyricsShape(raw: Record<string, unknown>) {
+  if (raw.found !== true) return { found: false }
+  const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : undefined)
+  const synced = Array.isArray(raw.synced)
+    ? raw.synced
+        .slice(0, 5000)
+        .filter((l): l is { timeMs: number; text: string } => !!l && typeof (l as { timeMs?: unknown }).timeMs === 'number' && typeof (l as { text?: unknown }).text === 'string')
+        .map((l) => ({ timeMs: l.timeMs, text: l.text.slice(0, 1000) }))
+    : undefined
+  return {
+    found: true,
+    instrumental: raw.instrumental === true,
+    source: str(raw.source, 64),
+    trackName: str(raw.trackName, 1024),
+    artistName: str(raw.artistName, 1024),
+    plain: str(raw.plain, 200_000),
+    ...(synced?.length ? { synced } : {}),
+  }
 }
 
 function shuffle<T>(items: T[]): T[] {
