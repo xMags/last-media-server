@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import type { Prober } from '../src/library/probe.js'
 import type { MetaDetail, MetadataProvider } from '../src/metadata/provider.js'
 import { makeServer } from './helpers.js'
 export const CATALOGUE: MetaDetail[] = [
@@ -25,8 +26,8 @@ export function writeFile(root: string, rel: string, bytes = 1000): string {
   return full
 }
 
-export async function setupLibraries() {
-  const s = makeServer({ metadata: fakeMetadata })
+export async function setupLibraries(opts: { prober?: Prober } = {}) {
+  const s = makeServer({ metadata: fakeMetadata, prober: opts.prober })
   const root = s.deps.env.mediaRoot
   writeFile(root, 'movies/The Long Harbour (2019)/The Long Harbour (2019).mkv', 5000)
   writeFile(root, 'movies/The Long Harbour (2019)/The Long Harbour (2019).en.srt', 50)

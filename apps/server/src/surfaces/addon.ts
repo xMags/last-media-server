@@ -28,6 +28,14 @@ type StremioType = 'movie' | 'series'
 const stremioType = (t: 'movie' | 'show'): StremioType => (t === 'show' ? 'series' : 'movie')
 const titleId = (t: TitleRow) => t.imdbId ?? `lms:${t.publicId}`
 
+/** A probed length as the protocol writes runtimes (`96 min`), which Halo reads to rank sources. */
+export function runtimeText(seconds: number | null | undefined): string | undefined {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return undefined
+  return `${Math.max(1, Math.round(seconds / 60))} min`
+}
+
+const probedSeconds = (probe: string | null) => (probe ? (JSON.parse(probe) as ProbeInfo).durationSec : null)
+
 interface ParsedId {
   imdbId: string | null
   publicId: string | null
@@ -171,6 +179,14 @@ export function addonRoutes(deps: AppDeps) {
     }
     if (t.type === 'movie') {
       meta.behaviorHints = { defaultVideoId: titleId(t) }
+      // The longest copy: a shorter one is more likely a trailer or a cut.
+      const lengths = db
+        .select({ probe: mediaFiles.probe })
+        .from(mediaFiles)
+        .where(and(eq(mediaFiles.titleId, t.id), ne(mediaFiles.status, 'ignored')))
+        .all()
+        .map((f) => probedSeconds(f.probe) ?? 0)
+      meta.runtime = runtimeText(Math.max(0, ...lengths))
     } else {
       meta.videos = seriesVideos(t, art)
     }
@@ -180,19 +196,25 @@ export function addonRoutes(deps: AppDeps) {
   /** Episodes we have files for, named from stored metadata when known. */
   const seriesVideos = (t: TitleRow, art: (file: string) => string) => {
     const files = db
-      .select({ season: mediaFiles.season, episode: mediaFiles.episode, episodeEnd: mediaFiles.episodeEnd })
+      .select({ season: mediaFiles.season, episode: mediaFiles.episode, episodeEnd: mediaFiles.episodeEnd, probe: mediaFiles.probe })
       .from(mediaFiles)
       .where(and(eq(mediaFiles.titleId, t.id), ne(mediaFiles.status, 'ignored')))
       .all()
     const known = new Map(
       db.select().from(episodes).where(eq(episodes.titleId, t.id)).all().map((e) => [`${e.season}:${e.episode}`, e]),
     )
-    const have = new Set<string>()
+    /** Episode key to its length in seconds; a file holding several episodes is shared out evenly. */
+    const have = new Map<string, number>()
     for (const f of files) {
       if (f.season === null || f.episode === null) continue
-      for (let e = f.episode; e <= (f.episodeEnd ?? f.episode) && e - f.episode < 50; e++) have.add(`${f.season}:${e}`)
+      const last = Math.min(f.episodeEnd ?? f.episode, f.episode + 49)
+      const share = (probedSeconds(f.probe) ?? 0) / (last - f.episode + 1)
+      for (let e = f.episode; e <= last; e++) {
+        const k = `${f.season}:${e}`
+        have.set(k, Math.max(have.get(k) ?? 0, share))
+      }
     }
-    return [...have]
+    return [...have.keys()]
       .map((k) => k.split(':').map(Number) as [number, number])
       .sort((a, b) => a[0] - b[0] || a[1] - b[1])
       .map(([season, episode]) => {
@@ -202,6 +224,7 @@ export function addonRoutes(deps: AppDeps) {
           title: e?.name ?? `Episode ${episode}`,
           season,
           episode,
+          runtime: runtimeText(have.get(`${season}:${episode}`)),
           released: e?.released ?? undefined,
           thumbnail: e?.thumbnail ? art(`s${season}e${episode}.jpg`) : undefined,
           overview: e?.overview ?? undefined,
@@ -253,7 +276,9 @@ export function addonRoutes(deps: AppDeps) {
       const audio = probe?.audio.map((x) => [x.lang?.toUpperCase(), x.codec.toUpperCase()].filter(Boolean).join(' ')).join(', ')
       return {
         url: `${origin}/media/f/${f.publicId}/${linkToken(deps.secret, 'f', f.publicId, a.key.publicId)}/${linkName(f.path)}`,
-        name: quality ? `${name}\n${quality.split(' · ')[0]}` : name,
+        // "Instant": the file is served as it is, with no download first. Apps such as
+        // Halo read that word to label and rank a source as starting at once.
+        name: `${name}\n${quality ? `${quality.split(' · ')[0]} · ` : ''}Instant`,
         title: [path.basename(f.path), [formatBytes(f.size), quality, audio].filter(Boolean).join(' · ')].join('\n'),
         subtitles: subtitleList(origin, a.key.publicId, [f.id]),
         behaviorHints: {

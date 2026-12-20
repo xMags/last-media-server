@@ -100,6 +100,27 @@ describe('Halo add-on', () => {
     expect((await (await get('/stream/movie/tt9999999.json')).json()).streams).toEqual([])
   })
 
+  it('gives runtimes from the files and marks own files as starting at once', async () => {
+    const probe = (durationSec: number) => ({ durationSec, container: 'matroska', video: { codec: 'h264', width: 1920, height: 1080, hdr: false }, audio: [], subtitles: [] })
+    const prober = async (file: string) => (file.includes('Northbound') ? probe(5400) : file.includes('Harbour') ? probe(5820) : null)
+    const ctx = await setupLibraries({ prober })
+    const [owner] = await (await ctx.s.request('/api/users', { cookie: ctx.cookie })).json()
+    const { key } = await (await ctx.s.request('/api/keys', { body: { userId: owner.id, label: 'Halo', app: 'halo' }, cookie: ctx.cookie })).json()
+    const get = async (p: string) => (await ctx.s.request(`/addon/${key}${p}`)).json()
+
+    expect((await get('/meta/movie/tt1111111.json')).meta.runtime).toBe('97 min')
+    // One file holds episodes 6 and 7: each gets half its length.
+    const show = (await get('/meta/series/tt2222222.json')).meta
+    expect(show.videos.map((v: { runtime?: string }) => v.runtime)).toEqual(['45 min', '45 min'])
+    const unprobed = (await get(`/catalog/movie/lib-${ctx.movies.id}.json`)).metas.find((m: { name: string }) => m.name === 'untitled 04')
+    expect((await get(`/meta/movie/${unprobed.id}.json`)).meta.runtime).toBeUndefined()
+
+    // Halo's rule for a source that plays without a download first: the word "instant".
+    const { streams } = await get('/stream/movie/tt1111111.json')
+    expect(streams[0].name).toMatch(/\binstant\b/i)
+    expect(streams[0].name).toContain('1080p')
+  })
+
   it('builds links from the address the app used', async () => {
     const { s, key } = await withKey()
     const res = await s.request(`/addon/${key}/stream/movie/tt1111111.json`, { headers: { host: 'media.example.com', 'x-forwarded-proto': 'https' } })
