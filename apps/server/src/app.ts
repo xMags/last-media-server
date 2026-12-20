@@ -7,6 +7,7 @@ import { browseRoutes, libraryRoutes } from './admin/libraries.js'
 import { overviewRoutes } from './admin/overview.js'
 import { settingsRoutes } from './admin/settings.js'
 import { mediaRoutes } from './media/routes.js'
+import { addonRoutes } from './surfaces/addon.js'
 import { keyRoutes } from './admin/keys.js'
 import { sameOriginWrites } from './admin/middleware.js'
 import { setupRoutes } from './admin/setup.js'
@@ -41,6 +42,7 @@ export function createApp(deps: AppDeps) {
   })
   app.route('/api', api)
   app.route('/media', mediaRoutes(deps))
+  app.route('/addon', addonRoutes(deps))
 
   app.onError((err, c) => handleError(err, c, deps.log))
   return app

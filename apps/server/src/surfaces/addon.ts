@@ -1,0 +1,287 @@
+import path from 'node:path'
+import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from 'drizzle-orm'
+import { Hono, type Context } from 'hono'
+import { visibleLibraryIds } from '../auth/access.js'
+import { resolveKey } from '../auth/keys.js'
+import { getSetting } from '../config/settings.js'
+import type { AppDeps } from '../context.js'
+import { episodes, libraries, mediaFiles, subtitles, titles } from '../db/schema.js'
+import { type ProbeInfo, qualityLabel } from '../library/probe.js'
+import { linkToken } from '../media/signing.js'
+import { VERSION } from '../version.js'
+import { formatBytes, likePattern, linkName, publicOrigin, serverId } from './common.js'
+
+/**
+ * Stremio add-on protocol for Halo. The key is the first path segment, as the
+ * protocol expects configuration to live in the add-on address.
+ *
+ * Ids: titles matched in the public catalogue use their IMDb id (`tt…`,
+ * episodes `tt…:S:E`) so Halo's other catalogues also find our files; the rest
+ * use `lms:<publicId>` (episodes `lms:<publicId>:S:E`).
+ */
+
+const PAGE = 100
+type TitleRow = typeof titles.$inferSelect
+type StremioType = 'movie' | 'series'
+
+const stremioType = (t: 'movie' | 'show'): StremioType => (t === 'show' ? 'series' : 'movie')
+const titleId = (t: TitleRow) => t.imdbId ?? `lms:${t.publicId}`
+
+interface ParsedId {
+  imdbId: string | null
+  publicId: string | null
+  season: number | null
+  episode: number | null
+}
+
+/** `tt123`, `tt123:1:2`, `lms:abc`, `lms:abc:1:2`. */
+export function parseId(raw: string): ParsedId | null {
+  const parts = raw.split(':')
+  let imdbId: string | null = null
+  let publicId: string | null = null
+  let rest: string[]
+  if (parts[0] === 'lms' && parts[1] && /^[0-9A-Za-z]{16}$/.test(parts[1])) {
+    publicId = parts[1]
+    rest = parts.slice(2)
+  } else if (parts[0] && /^tt\d{5,10}$/.test(parts[0])) {
+    imdbId = parts[0]
+    rest = parts.slice(1)
+  } else return null
+  if (rest.length === 0) return { imdbId, publicId, season: null, episode: null }
+  if (rest.length !== 2 || !rest.every((p) => /^\d{1,4}$/.test(p))) return null
+  return { imdbId, publicId, season: Number(rest[0]), episode: Number(rest[1]) }
+}
+
+/** `skip=100&search=foo&genre=Drama` as the protocol sends it. */
+function parseExtra(extra: string | undefined): Record<string, string> {
+  if (!extra) return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of new URLSearchParams(extra.replace(/\.json$/, ''))) out[k] = v
+  return out
+}
+
+export function addonRoutes(deps: AppDeps) {
+  const { db } = deps
+  const app = new Hono()
+
+  app.use('*', async (c, next) => {
+    await next()
+    c.header('access-control-allow-origin', '*')
+    c.header('cache-control', 'private, max-age=60')
+  })
+  app.options('*', (c) => c.body(null, 204, { 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, OPTIONS' }))
+
+  /** The key's user and the library ids they may see, or a 401. */
+  const auth = (c: Context) => {
+    const found = resolveKey(db, c.req.param('key') ?? '', deps.now())
+    if (!found) return null
+    return { user: found.user, key: found.key, libIds: visibleLibraryIds(db, found.user) }
+  }
+  const unauthorized = (c: Context) => c.json({ err: 'This add-on address is no longer valid. Get a new one from your server.' }, 401)
+
+  /** Titles that have at least one file someone can play. */
+  const playable = sql`exists (select 1 from ${mediaFiles} where ${mediaFiles.titleId} = ${titles.id} and ${mediaFiles.status} != 'ignored')`
+
+  app.get('/:key/manifest.json', (c) => {
+    const a = auth(c)
+    if (!a) return unauthorized(c)
+    const libs = a.libIds.length
+      ? db.select().from(libraries).where(and(inArray(libraries.id, a.libIds), ne(libraries.kind, 'music'))).orderBy(asc(libraries.createdAt)).all()
+      : []
+    const catalogs = libs.map((lib) => {
+      const genres = new Set<string>()
+      for (const r of db.select({ g: titles.genres }).from(titles).where(eq(titles.libraryId, lib.id)).all()) {
+        for (const g of r.g ? (JSON.parse(r.g) as string[]) : []) genres.add(g)
+      }
+      return {
+        type: lib.kind === 'shows' ? 'series' : 'movie',
+        id: `lib-${lib.publicId}`,
+        name: lib.name,
+        extra: [
+          { name: 'search', isRequired: false },
+          { name: 'skip', isRequired: false },
+          ...(genres.size ? [{ name: 'genre', isRequired: false, options: [...genres].sort() }] : []),
+        ],
+      }
+    })
+    const types = ['movie', 'series']
+    return c.json({
+      id: `org.lastmediaserver.${serverId(deps.secret)}`,
+      version: VERSION,
+      name: getSetting(db, 'serverName'),
+      description: 'Your own films and TV, from your Last Media Server.',
+      resources: [
+        'catalog',
+        { name: 'meta', types, idPrefixes: ['lms:', 'tt'] },
+        { name: 'stream', types, idPrefixes: ['lms:', 'tt'] },
+        { name: 'subtitles', types, idPrefixes: ['lms:', 'tt'] },
+      ],
+      types,
+      catalogs,
+      idPrefixes: ['lms:', 'tt'],
+      behaviorHints: { configurable: false, configurationRequired: false },
+    })
+  })
+
+  const catalog = (c: Context, catId: string, extraRaw: string | undefined) => {
+    const a = auth(c)
+    if (!a) return unauthorized(c)
+    const lib = catId.startsWith('lib-')
+      ? db.select().from(libraries).where(eq(libraries.publicId, catId.slice(4))).get()
+      : undefined
+    if (!lib || !a.libIds.includes(lib.id) || lib.kind === 'music') return c.json({ metas: [] })
+    const extra = parseExtra(extraRaw)
+    const skip = Math.min(Math.max(Number(extra.skip) || 0, 0), 1_000_000)
+    const conds = [eq(titles.libraryId, lib.id), playable]
+    if (extra.search) conds.push(sql`${titles.name} LIKE ${likePattern(extra.search.slice(0, 100))} ESCAPE '\\'`)
+    if (extra.genre) conds.push(sql`exists (select 1 from json_each(${titles.genres}) where value = ${extra.genre})`)
+    const rows = db.select().from(titles).where(and(...conds)).orderBy(desc(titles.addedAt), asc(titles.id)).limit(PAGE).offset(skip).all()
+    return c.json({ metas: rows.map(metaPreview) })
+  }
+  // The last path segment keeps its `.json`, so it is stripped here.
+  app.get('/:key/catalog/:type/:file', (c) => catalog(c, c.req.param('file').replace(/\.json$/, ''), undefined))
+  app.get('/:key/catalog/:type/:id/:extra', (c) => catalog(c, c.req.param('id'), c.req.param('extra')))
+
+  /** Titles in the user's libraries for an id, with the files that back them. */
+  const lookup = (libIds: number[], id: ParsedId, type: StremioType) => {
+    if (!libIds.length) return []
+    const kind = type === 'series' ? 'show' : 'movie'
+    const where = [inArray(titles.libraryId, libIds), eq(titles.type, kind)]
+    where.push(id.imdbId ? eq(titles.imdbId, id.imdbId) : eq(titles.publicId, id.publicId!))
+    return db.select().from(titles).where(and(...where)).all()
+  }
+
+  app.get('/:key/meta/:type/:id', (c) => {
+    const a = auth(c)
+    if (!a) return unauthorized(c)
+    const type = c.req.param('type') as StremioType
+    const id = parseId(c.req.param('id').replace(/\.json$/, ''))
+    if (!id || id.season !== null || (type !== 'movie' && type !== 'series')) return c.json({ meta: null }, 404)
+    const [t] = lookup(a.libIds, id, type)
+    if (!t) return c.json({ meta: null }, 404)
+    const meta: Record<string, unknown> = {
+      ...metaPreview(t),
+      background: t.background ?? undefined,
+      description: t.overview ?? undefined,
+    }
+    if (t.type === 'movie') {
+      meta.behaviorHints = { defaultVideoId: titleId(t) }
+    } else {
+      meta.videos = seriesVideos(t)
+    }
+    return c.json({ meta })
+  })
+
+  /** Episodes we have files for, named from stored metadata when known. */
+  const seriesVideos = (t: TitleRow) => {
+    const files = db
+      .select({ season: mediaFiles.season, episode: mediaFiles.episode, episodeEnd: mediaFiles.episodeEnd })
+      .from(mediaFiles)
+      .where(and(eq(mediaFiles.titleId, t.id), ne(mediaFiles.status, 'ignored')))
+      .all()
+    const known = new Map(
+      db.select().from(episodes).where(eq(episodes.titleId, t.id)).all().map((e) => [`${e.season}:${e.episode}`, e]),
+    )
+    const have = new Set<string>()
+    for (const f of files) {
+      if (f.season === null || f.episode === null) continue
+      for (let e = f.episode; e <= (f.episodeEnd ?? f.episode) && e - f.episode < 50; e++) have.add(`${f.season}:${e}`)
+    }
+    return [...have]
+      .map((k) => k.split(':').map(Number) as [number, number])
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .map(([season, episode]) => {
+        const e = known.get(`${season}:${episode}`)
+        return {
+          id: `${titleId(t)}:${season}:${episode}`,
+          title: e?.name ?? `Episode ${episode}`,
+          season,
+          episode,
+          released: e?.released ?? undefined,
+          thumbnail: e?.thumbnail ?? undefined,
+          overview: e?.overview ?? undefined,
+        }
+      })
+  }
+
+  /** Files for a stream or subtitles request. */
+  const filesFor = (libIds: number[], type: StremioType, raw: string) => {
+    const id = parseId(raw)
+    if (!id) return []
+    if (type === 'series' && id.season === null) return []
+    if (type === 'movie' && id.season !== null) return []
+    const ts = lookup(libIds, id, type)
+    if (!ts.length) return []
+    const conds = [inArray(mediaFiles.titleId, ts.map((t) => t.id)), ne(mediaFiles.status, 'ignored')]
+    if (id.season !== null && id.episode !== null) {
+      conds.push(eq(mediaFiles.season, id.season), lte(mediaFiles.episode, id.episode), gte(mediaFiles.episodeEnd, id.episode))
+    }
+    return db.select().from(mediaFiles).where(and(...conds)).orderBy(desc(mediaFiles.size)).all()
+  }
+
+  const subtitleList = (origin: string, keyPublicId: string, fileIds: number[]) => {
+    if (!fileIds.length) return []
+    return db
+      .select()
+      .from(subtitles)
+      .where(inArray(subtitles.mediaFileId, fileIds))
+      .all()
+      .map((s) => ({
+        id: `lms-${s.publicId}`,
+        url: `${origin}/media/s/${s.publicId}/${linkToken(deps.secret, 's', s.publicId, keyPublicId)}/${linkName(s.path)}`,
+        lang: s.lang,
+      }))
+  }
+
+  app.get('/:key/stream/:type/:id', (c) => {
+    const a = auth(c)
+    if (!a) return unauthorized(c)
+    const type = c.req.param('type') as StremioType
+    const files = filesFor(a.libIds, type, c.req.param('id').replace(/\.json$/, ''))
+    const origin = publicOrigin(c)
+    const sid = serverId(deps.secret)
+    const name = getSetting(db, 'serverName')
+    const streams = files.map((f) => {
+      const probe = f.probe ? (JSON.parse(f.probe) as ProbeInfo) : null
+      const quality = qualityLabel(probe)
+      const audio = probe?.audio.map((x) => [x.lang?.toUpperCase(), x.codec.toUpperCase()].filter(Boolean).join(' ')).join(', ')
+      return {
+        url: `${origin}/media/f/${f.publicId}/${linkToken(deps.secret, 'f', f.publicId, a.key.publicId)}/${linkName(f.path)}`,
+        name: quality ? `${name}\n${quality.split(' · ')[0]}` : name,
+        title: [path.basename(f.path), [formatBytes(f.size), quality, audio].filter(Boolean).join(' · ')].join('\n'),
+        subtitles: subtitleList(origin, a.key.publicId, [f.id]),
+        behaviorHints: {
+          filename: path.basename(f.path),
+          videoSize: f.size,
+          bingeGroup: `lms-${sid}-${quality ?? 'file'}`,
+          notWebReady: true,
+        },
+      }
+    })
+    return c.json({ streams })
+  })
+
+  const subtitlesHandler = (c: Context) => {
+    const a = auth(c)
+    if (!a) return unauthorized(c)
+    const type = c.req.param('type') as StremioType
+    const files = filesFor(a.libIds, type, (c.req.param('id') ?? '').replace(/\.json$/, ''))
+    return c.json({ subtitles: subtitleList(publicOrigin(c), a.key.publicId, files.map((f) => f.id)) })
+  }
+  app.get('/:key/subtitles/:type/:id/:extra', subtitlesHandler)
+  app.get('/:key/subtitles/:type/:id', subtitlesHandler)
+
+  return app
+}
+
+function metaPreview(t: TitleRow) {
+  return {
+    id: t.imdbId ?? `lms:${t.publicId}`,
+    type: stremioType(t.type),
+    name: t.name,
+    poster: t.poster ?? undefined,
+    posterShape: 'poster' as const,
+    releaseInfo: t.releaseInfo ?? (t.year ? String(t.year) : undefined),
+    genres: t.genres ? (JSON.parse(t.genres) as string[]) : undefined,
+  }
+}

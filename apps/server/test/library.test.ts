@@ -4,51 +4,11 @@ import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { mediaFiles, subtitles, titles } from '../src/db/schema.js'
 import { linkToken } from '../src/media/signing.js'
-import type { MetaDetail, MetadataProvider } from '../src/metadata/provider.js'
+import { setupLibraries } from './fixtures.js'
 import { makeServer } from './helpers.js'
-
-const CATALOGUE: MetaDetail[] = [
-  { imdbId: 'tt1111111', type: 'movie', name: 'The Long Harbour', year: 2019, poster: 'https://img/p1', overview: 'A film.', background: null, genres: ['Drama'], releaseInfo: '2019', episodes: [] },
-  { imdbId: 'tt3333333', type: 'movie', name: 'Untitled Project', year: 2020, poster: null, overview: null, background: null, genres: [], releaseInfo: '2020', episodes: [] },
-  {
-    imdbId: 'tt2222222', type: 'show', name: 'Northbound', year: 2021, poster: null, overview: null, background: null, genres: [], releaseInfo: '2021–',
-    episodes: [6, 7].map((e) => ({ season: 2, episode: e, name: `Ep ${e}`, overview: null, thumbnail: null, released: null })),
-  },
-  { imdbId: 'tt4444444', type: 'show', name: 'Glass Coast', year: 2023, poster: null, overview: null, background: null, genres: [], releaseInfo: '2023', episodes: [] },
-]
-
-const fakeMetadata: MetadataProvider = {
-  search: async (type, q) =>
-    CATALOGUE.filter((m) => m.type === type && m.name.toLowerCase().includes(q.toLowerCase())).map(({ imdbId, type: t, name, year, poster }) => ({ imdbId, type: t, name, year, poster })),
-  get: async (type, id) => CATALOGUE.find((m) => m.type === type && m.imdbId === id) ?? null,
-}
-
-function writeFile(root: string, rel: string, bytes = 1000): string {
-  const full = path.join(root, rel)
-  fs.mkdirSync(path.dirname(full), { recursive: true })
-  fs.writeFileSync(full, Buffer.alloc(bytes, rel.length % 251))
-  return full
-}
-
-async function setup() {
-  const s = makeServer({ metadata: fakeMetadata })
-  const root = s.deps.env.mediaRoot
-  writeFile(root, 'movies/The Long Harbour (2019)/The Long Harbour (2019).mkv', 5000)
-  writeFile(root, 'movies/The Long Harbour (2019)/The Long Harbour (2019).en.srt', 50)
-  writeFile(root, 'movies/untitled_04.mp4')
-  writeFile(root, 'movies/.hidden/skip.mkv')
-  writeFile(root, 'tv/Northbound/Season 02/Northbound.S02E06E07.mkv')
-  writeFile(root, 'tv/Glass Coast/Specials/ep-x.mkv')
-  const cookie = await s.claim()
-  const movies = await (await s.request('/api/libraries', { body: { name: 'Films', kind: 'movies', folders: ['movies'] }, cookie })).json()
-  const shows = await (await s.request('/api/libraries', { body: { name: 'TV Shows', kind: 'shows', folders: [path.join(root, 'tv')] }, cookie })).json()
-  await s.deps.scanner.whenIdle()
-  return { s, root, cookie, movies, shows }
-}
-
 describe('library scan', () => {
   it('finds, matches and reports files', async () => {
-    const { s, cookie } = await setup()
+    const { s, cookie } = await setupLibraries()
     const libs = await (await s.request('/api/libraries', { cookie })).json()
     expect(libs.map((l: { name: string; files: number }) => [l.name, l.files])).toEqual([['Films', 2], ['TV Shows', 2]])
 
@@ -71,7 +31,7 @@ describe('library scan', () => {
   })
 
   it('removes deleted files on rescan, but keeps everything when a folder goes missing', async () => {
-    const { s, root, cookie, movies } = await setup()
+    const { s, root, cookie, movies } = await setupLibraries()
     fs.rmSync(path.join(root, 'movies/untitled_04.mp4'))
     s.deps.scanner.enqueue(1)
     await s.deps.scanner.whenIdle()
@@ -87,7 +47,7 @@ describe('library scan', () => {
   })
 
   it('fixes a match by hand and keeps it on rescan', async () => {
-    const { s, cookie, movies } = await setup()
+    const { s, cookie, movies } = await setupLibraries()
     const attention = await (await s.request('/api/attention', { cookie })).json()
     const untitled = attention.find((a: { path: string }) => a.path.endsWith('untitled_04.mp4'))
     expect((await s.request(`/api/attention/${untitled.id}/match`, { body: { imdbId: 'tt3333333' }, cookie })).status).toBe(204)
@@ -99,7 +59,7 @@ describe('library scan', () => {
   })
 
   it('fixes a missing episode number', async () => {
-    const { s, cookie } = await setup()
+    const { s, cookie } = await setupLibraries()
     const [ep] = (await (await s.request('/api/attention', { cookie })).json()).filter((a: { path: string }) => a.path.endsWith('ep-x.mkv'))
     const res = await s.request(`/api/attention/${ep.id}/match`, { body: { imdbId: 'tt4444444', season: 0, episode: 3 }, cookie })
     expect(res.status).toBe(204)
@@ -116,7 +76,7 @@ describe('library scan', () => {
   })
 
   it('browses folders inside the media root', async () => {
-    const { s, cookie } = await setup()
+    const { s, cookie } = await setupLibraries()
     const res = await (await s.request('/api/browse', { cookie })).json()
     expect(res.folders.map((f: { name: string }) => f.name)).toEqual(['movies', 'tv'])
     expect(res.parent).toBeNull()
@@ -125,7 +85,7 @@ describe('library scan', () => {
 
 describe('signed media links', () => {
   it('streams byte ranges for a valid key, and stops when the key is revoked', async () => {
-    const { s, cookie } = await setup()
+    const { s, cookie } = await setupLibraries()
     const [owner] = await (await s.request('/api/users', { cookie })).json()
     const key = await (await s.request('/api/keys', { body: { userId: owner.id, label: 'TV', app: 'halo' }, cookie })).json()
     const file = s.deps.db.select().from(mediaFiles).all().find((f) => f.path.endsWith('Harbour (2019).mkv'))!
@@ -152,7 +112,7 @@ describe('signed media links', () => {
   })
 
   it('refuses members without access to the library', async () => {
-    const { s, cookie, shows } = await setup()
+    const { s, cookie, shows } = await setupLibraries()
     const guest = await (await s.request('/api/users', { body: { name: 'Guest', allLibraries: false, libraryIds: [shows.id] }, cookie })).json()
     const key = await (await s.request('/api/keys', { body: { userId: guest.id, label: 'x', app: 'any' }, cookie })).json()
     const film = s.deps.db.select().from(mediaFiles).all().find((f) => f.path.endsWith('Harbour (2019).mkv'))!
