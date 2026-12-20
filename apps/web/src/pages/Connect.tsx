@@ -66,7 +66,7 @@ export function ConnectPage() {
         steps={['Create a key for Halo. It comes with its own add-on address.', 'In Halo, open add-ons and paste that address.', 'Film and TV libraries appear as catalogues, and your files show up as a source on matching titles.']}
       >
         <div className="muted">
-          Signed in to a Halo account, Halo can only add an address reachable from the internet. Without an account, your home network address works.
+          Use Halo without signing in to an account: it then reads your server straight from your device, so the home network address works. Halo signed in to an account can only add an address reachable from the internet.
         </div>
       </AppBox>
 
