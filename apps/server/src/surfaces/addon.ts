@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from 'drizzle-orm'
@@ -8,6 +9,7 @@ import { getSetting } from '../config/settings.js'
 import type { AppDeps } from '../context.js'
 import { episodes, libraries, mediaFiles, subtitles, titles } from '../db/schema.js'
 import { type ProbeInfo, qualityLabel } from '../library/probe.js'
+import { catalogExtraProblem } from '../links/service.js'
 import { linkToken } from '../media/signing.js'
 import { VERSION } from '../version.js'
 import { formatBytes, likePattern, linkName, publicOrigin, serverId } from './common.js'
@@ -34,7 +36,9 @@ export function runtimeText(seconds: number | null | undefined): string | undefi
   return `${Math.max(1, Math.round(seconds / 60))} min`
 }
 
-const probedSeconds = (probe: string | null) => (probe ? (JSON.parse(probe) as ProbeInfo).durationSec : null)
+const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex')
+
+const probedSeconds =(probe: string | null) => (probe ? (JSON.parse(probe) as ProbeInfo).durationSec : null)
 
 interface ParsedId {
   imdbId: string | null
@@ -94,9 +98,10 @@ export function addonRoutes(deps: AppDeps) {
   /** Titles that have at least one file someone can play. */
   const playable = sql`exists (select 1 from ${mediaFiles} where ${mediaFiles.titleId} = ${titles.id} and ${mediaFiles.status} != 'ignored')`
 
-  app.get('/:key/manifest.json', (c) => {
+  app.get('/:key/manifest.json', async (c) => {
     const a = auth(c)
     if (!a) return unauthorized(c)
+    await deps.links.fillManifests()
     const libs = a.libIds.length
       ? db.select().from(libraries).where(and(inArray(libraries.id, a.libIds), ne(libraries.kind, 'music'))).orderBy(asc(libraries.createdAt)).all()
       : []
@@ -116,28 +121,65 @@ export function addonRoutes(deps: AppDeps) {
         ],
       }
     })
-    const types = ['movie', 'series']
+    // Linked add-ons are passed on whole: their catalogues after ours, and their
+    // types and id prefixes added to ours, so apps ask this server for their titles.
+    const linked = deps.links.addons()
+    for (const { link, manifest } of linked) {
+      for (const cat of manifest.catalogs) catalogs.push({ ...cat, id: `ln-${link.publicId}-${cat.id}` } as (typeof catalogs)[number])
+    }
+    const types = new Set<string>(['movie', 'series'])
+    for (const { manifest } of linked) {
+      for (const t of manifest.types) types.add(t)
+      for (const cat of manifest.catalogs) types.add(cat.type)
+    }
+    const resource = (name: string) => {
+      const ownTypes = name === 'meta' || name === 'stream' || name === 'subtitles' ? ['movie', 'series'] : []
+      const rTypes = new Set<string>(ownTypes)
+      const prefixes = new Set<string>(['lms:', 'tt'])
+      let anyId = false
+      for (const { manifest } of linked) {
+        for (const r of manifest.resources) {
+          if ((typeof r === 'string' ? r : r.name) !== name) continue
+          for (const t of typeof r === 'string' ? manifest.types : (r.types ?? manifest.types)) rTypes.add(t)
+          const p = typeof r === 'string' ? manifest.idPrefixes : (r.idPrefixes ?? manifest.idPrefixes)
+          if (!p || !p.length) anyId = true
+          else for (const x of p) prefixes.add(x)
+        }
+      }
+      return { name, types: [...rTypes], ...(anyId ? {} : { idPrefixes: [...prefixes] }) }
+    }
+    const resources = [resource('meta'), resource('stream'), resource('subtitles')]
     return c.json({
       id: `org.lastmediaserver.${serverId(deps.secret)}`,
       version: VERSION,
       name: getSetting(db, 'serverName'),
       description: 'Your own films and TV, from your Last Media Server.',
-      resources: [
-        'catalog',
-        { name: 'meta', types, idPrefixes: ['lms:', 'tt'] },
-        { name: 'stream', types, idPrefixes: ['lms:', 'tt'] },
-        { name: 'subtitles', types, idPrefixes: ['lms:', 'tt'] },
-      ],
-      types,
+      resources: ['catalog', ...resources],
+      types: [...types],
       catalogs,
-      idPrefixes: ['lms:', 'tt'],
+      ...(resources.every((r) => 'idPrefixes' in r) ? { idPrefixes: [...new Set(resources.flatMap((r) => r.idPrefixes ?? []))] } : {}),
       behaviorHints: { configurable: false, configurationRequired: false },
+      /**
+       * The add-ons this server already asks on the app's behalf, so an app can leave
+       * its own copy of each out, as Halo does with add-ons its server provides. Matched
+       * on the manifest address; only its SHA-256 is sent, because add-on addresses can
+       * carry the owner's personal keys.
+       */
+      providedAddons: linked.map(({ link, manifest }) => ({ id: manifest.id, transportUrlSha256: sha256Hex(`${link.url}/manifest.json`) })),
     })
   })
 
-  const catalog = (c: Context, catId: string, extraRaw: string | undefined) => {
+  const catalog = async (c: Context, catId: string, extraRaw: string | undefined) => {
     const a = auth(c)
     if (!a) return unauthorized(c)
+    const linkedCat = /^ln-([0-9A-Za-z]{16})-(.{1,256})$/.exec(catId)
+    if (linkedCat) {
+      const extra = parseExtra(extraRaw)
+      const problem = catalogExtraProblem(extra)
+      if (problem) return c.json({ err: problem }, 400)
+      const res = await deps.links.addonCatalog(linkedCat[1]!, c.req.param('type') ?? '', linkedCat[2]!, extra)
+      return res ? c.json(res) : c.json({ err: "That catalogue couldn't be read." }, 502)
+    }
     const lib = catId.startsWith('lib-')
       ? db.select().from(libraries).where(eq(libraries.publicId, catId.slice(4))).get()
       : undefined
@@ -163,11 +205,19 @@ export function addonRoutes(deps: AppDeps) {
     return db.select().from(titles).where(and(...where)).all()
   }
 
-  app.get('/:key/meta/:type/:id', (c) => {
+  app.get('/:key/meta/:type/:id', async (c) => {
     const a = auth(c)
     if (!a) return unauthorized(c)
     const type = c.req.param('type') as StremioType
-    const id = parseId(c.req.param('id').replace(/\.json$/, ''))
+    const rawId = c.req.param('id').replace(/\.json$/, '')
+    if (!/^[A-Za-z0-9_.-]{1,32}$/.test(type) || rawId.length > 256) return c.json({ meta: null }, 404)
+    // Titles of this server's own are described here; any other id as the linked add-ons
+    // describe it, in their order, and only when none does, from this server's copy.
+    if (!rawId.startsWith('lms:')) {
+      const linked = await deps.links.addonMeta(type, rawId)
+      if (linked) return c.json(linked)
+    }
+    const id = parseId(rawId)
     if (!id || id.season !== null || (type !== 'movie' && type !== 'series')) return c.json({ meta: null }, 404)
     const [t] = lookup(a.libIds, id, type)
     if (!t) return c.json({ meta: null }, 404)

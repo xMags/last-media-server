@@ -14,6 +14,7 @@ import { createFfprobe } from './library/probe.js'
 import { MusicScanner } from './library/music.js'
 import { Scanner } from './library/scanner.js'
 import { ScanScheduler } from './library/scheduler.js'
+import { addDefaultAddons } from './links/defaults.js'
 import { LinkedServices } from './links/service.js'
 import { ArtworkCache } from './metadata/artwork.js'
 import { createCinemeta } from './metadata/cinemeta.js'
@@ -52,6 +53,10 @@ function main(): void {
     ]),
   }
   const scheduler = new ScanScheduler(database.db, scanner, log, now)
+
+  const added = addDefaultAddons(database.db, now())
+  if (added) log.info('Added the default add-ons', { count: added })
+  void deps.links.fillManifests()
 
   if (!ownerExists(deps)) {
     deps.setupCode = new SetupCode()

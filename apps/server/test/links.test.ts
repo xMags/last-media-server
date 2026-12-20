@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type FetchLike, LinkError, fetchJson } from '../src/links/http.js'
+import { type FetchLike, LinkError, fetchJson, isPrivateAddress } from '../src/links/http.js'
 import { addonServes } from '../src/links/service.js'
 import { makeServer } from './helpers.js'
 
@@ -66,12 +66,18 @@ describe('linking services', () => {
   })
 
   it('explains why an address could not be linked', async () => {
-    const { s, cookie } = await setup({ 'http://empty.test/manifest.json': { id: 'x', name: 'Catalog only', types: ['movie'], resources: ['catalog'] } })
+    const { s, cookie } = await setup({
+      'http://empty.test/manifest.json': { id: 'x', name: 'Catalog only', types: ['movie'], resources: ['catalog'] },
+      'http://empty.test/x/manifest.json': { id: 'y', name: 'Nothing for apps', types: ['movie'], resources: ['addon_catalog'] },
+    })
     const none = await s.request('/api/links', { body: { url: 'http://nowhere.test/manifest.json' }, cookie })
     expect(none.status).toBe(422)
     expect((await none.json()).message).toBe("Couldn't reach the service.")
     const catalogOnly = await s.request('/api/links', { body: { url: 'http://empty.test/manifest.json' }, cookie })
-    expect((await catalogOnly.json()).message).toBe('That add-on offers no streams or subtitles to merge.')
+    expect(catalogOnly.status).toBe(201)
+    const nothing = await s.request('/api/links', { body: { url: 'http://empty.test/x/manifest.json' }, cookie })
+    expect(nothing.status).toBe(422)
+    expect((await nothing.json()).message).toBe('That add-on offers nothing this server can pass on.')
     expect((await s.request('/api/links', { body: { url: 'file:///etc/passwd' }, cookie })).status).toBe(400)
   })
 
@@ -189,16 +195,42 @@ describe('requests to other services', () => {
     await expect(fetchJson('http://a.test/', { maxBytes: 1000 }, big)).rejects.toThrow(new LinkError('The service sent too much data.'))
   })
 
-  it('refuses to follow redirects and non-http addresses', async () => {
-    let redirect: RequestInit['redirect']
-    const spy = (async (_: unknown, init?: RequestInit) => {
-      redirect = init?.redirect
-      return Response.json({})
+  it('follows a few redirects, never from the internet into a private address', async () => {
+    const seen: Array<{ url: string; auth: string | null }> = []
+    const hops: Record<string, string> = {
+      'http://public.test/a': 'http://other.test/b',
+      'http://public.test/private': 'http://192.168.1.10/admin',
+      'http://public.test/sneaky': 'http://inside.test/x',
+      'http://public.test/loop': 'http://public.test/loop',
+      'http://public.test/ftp': 'ftp://public.test/x',
+      'http://192.168.1.5/a': 'http://10.0.0.2/b',
+    }
+    const spy = (async (input: URL | string, init?: RequestInit) => {
+      const url = String(input)
+      seen.push({ url, auth: new Headers(init?.headers).get('authorization') })
+      expect(init?.redirect).toBe('manual')
+      const to = hops[url]
+      return to ? new Response(null, { status: 307, headers: { location: to } }) : Response.json({ at: url })
     }) as FetchLike
-    await fetchJson('http://a.test/', {}, spy)
-    expect(redirect).toBe('error')
+    const resolve = async (host: string) => (host === 'inside.test' ? ['10.1.2.3'] : ['93.184.216.34'])
+
+    expect(await fetchJson('http://public.test/a', { headers: { authorization: 'Bearer k' }, resolve }, spy)).toEqual({ at: 'http://other.test/b' })
+    // The key stays with the host it was for.
+    expect(seen.map((s) => s.auth)).toEqual(['Bearer k', null])
+    await expect(fetchJson('http://public.test/private', { resolve }, spy)).rejects.toThrow('The service redirected to a private address.')
+    await expect(fetchJson('http://public.test/sneaky', { resolve }, spy)).rejects.toThrow('The service redirected to a private address.')
+    await expect(fetchJson('http://public.test/loop', { resolve }, spy)).rejects.toThrow('The service redirected too many times.')
+    await expect(fetchJson('http://public.test/ftp', { resolve }, spy)).rejects.toThrow('not http or https')
+    // A service the owner linked on the home network may move within it.
+    expect(await fetchJson('http://192.168.1.5/a', { resolve }, spy)).toEqual({ at: 'http://10.0.0.2/b' })
     await expect(fetchJson('file:///etc/passwd', {}, spy)).rejects.toThrow('Only http and https addresses work.')
   })
+
+  it.each([
+    ['127.0.0.1', true], ['10.4.0.1', true], ['100.100.1.1', true], ['172.20.0.1', true], ['192.168.0.9', true], ['169.254.1.1', true],
+    ['::1', true], ['fd00::1', true], ['fe80::1', true], ['::ffff:192.168.1.1', true],
+    ['93.184.216.34', false], ['172.32.0.1', false], ['2606:4700::1', false],
+  ])('treats %s as private: %s', (ip, expected) => expect(isPrivateAddress(ip)).toBe(expected))
 
   it('matches manifest resources by type and id prefix', () => {
     const m = { id: 'a', name: 'a', types: ['movie'], idPrefixes: ['tt'], resources: ['stream', { name: 'subtitles', types: ['series'], idPrefixes: ['kitsu:'] }] }
@@ -206,5 +238,105 @@ describe('requests to other services', () => {
     expect(addonServes(m, 'stream', 'series', 'tt1')).toBe(false)
     expect(addonServes(m, 'subtitles', 'series', 'kitsu:1')).toBe(true)
     expect(addonServes(m, 'subtitles', 'series', 'tt1')).toBe(false)
+    // Without an id, any id: how Halo picks the add-on that adds cast photos.
+    expect(addonServes(m, 'subtitles', 'series')).toBe(true)
+  })
+})
+
+describe('catalogue and detail add-ons in Halo', () => {
+  const META = 'http://meta.test'
+  const TMDB = 'http://tmdb.test'
+  const routes = (): Routes => ({
+    [`${META}/manifest.json`]: {
+      id: 'com.example.meta', name: 'Meta', types: ['movie', 'series'], idPrefixes: ['tt'], resources: ['catalog', 'meta'],
+      catalogs: [{ type: 'movie', id: 'top', name: 'Popular', extra: [{ name: 'genre', options: ['Drama'] }, { name: 'skip' }] }],
+    },
+    [`${META}/catalog/movie/top.json`]: { metas: [{ id: 'tt0000001', type: 'movie', name: 'Old Film' }, 'junk', { name: 'no id' }] },
+    [`${META}/catalog/movie/top/genre=Drama&skip=50.json`]: { metas: [{ id: 'tt0000002', type: 'movie', name: 'Sad Film' }] },
+    [`${META}/meta/movie/tt0000001.json`]: { meta: { id: 'tt0000001', type: 'movie', name: 'Old Film', app_extras: { cast: [{ name: 'No Photo' }] } } },
+    [`${META}/meta/movie/tt0000009.json`]: { meta: null },
+    [`${TMDB}/manifest.json`]: {
+      id: 'tmdb-addon', name: 'TMDB', types: ['movie', 'series'], idPrefixes: ['tmdb:'], resources: ['catalog', 'meta'],
+      catalogs: [{ type: 'series', id: 'tmdb.top', name: 'Popular' }],
+    },
+    [`${TMDB}/meta/movie/tt0000001.json`]: { meta: { id: 'tt0000001', app_extras: { cast: [{ name: 'Ann Actor', character: 'Lead', photo: 'https://img.test/a.jpg', id: 7 }, { name: 'Bad Photo', photo: 'http://img.test/b.jpg' }] } } },
+    [`${TMDB}/meta/movie/tt0000009.json`]: { meta: { id: 'tt0000009', type: 'movie', name: 'Only in TMDB' } },
+    // Ids go out encoded, as Halo sends them.
+    [`${TMDB}/meta/series/tmdb%3A55.json`]: { meta: { id: 'tmdb:55', type: 'series', name: 'TMDB Show' } },
+  })
+
+  async function linked() {
+    const ctx = await setup(routes())
+    for (const url of [`${META}/manifest.json`, `${TMDB}/manifest.json`]) {
+      expect((await ctx.s.request('/api/links', { body: { url }, cookie: ctx.cookie })).status).toBe(201)
+    }
+    const get = async (p: string) => (await ctx.s.request(`/addon/${ctx.halo}${p}`)).json()
+    return { ...ctx, get }
+  }
+
+  it('lists their catalogues and id prefixes in our manifest, and which add-ons it provides', async () => {
+    const { get } = await linked()
+    const m = await get('/manifest.json')
+    const ids = m.catalogs.map((c: { id: string }) => c.id)
+    expect(ids).toEqual([expect.stringMatching(/^ln-[0-9A-Za-z]{16}-top$/), expect.stringMatching(/^ln-[0-9A-Za-z]{16}-tmdb\.top$/)])
+    expect(m.catalogs[0]).toMatchObject({ type: 'movie', name: 'Popular', extra: [{ name: 'genre', options: ['Drama'] }, { name: 'skip' }] })
+    const meta = m.resources.find((r: { name?: string }) => r.name === 'meta')
+    expect(meta.idPrefixes).toEqual(expect.arrayContaining(['lms:', 'tt', 'tmdb:']))
+    const { createHash } = await import('node:crypto')
+    expect(m.providedAddons).toEqual([
+      { id: 'com.example.meta', transportUrlSha256: createHash('sha256').update(`${META}/manifest.json`).digest('hex') },
+      { id: 'tmdb-addon', transportUrlSha256: createHash('sha256').update(`${TMDB}/manifest.json`).digest('hex') },
+    ])
+  })
+
+  it('passes their catalogues on, with extras, keeping only entries that name a title', async () => {
+    const { s, halo, get, fake } = await linked()
+    const [top] = (await get('/manifest.json')).catalogs
+    expect((await get(`/catalog/movie/${top.id}.json`)).metas.map((x: { id: string }) => x.id)).toEqual(['tt0000001'])
+    expect((await get(`/catalog/movie/${top.id}/genre=Drama&skip=50.json`)).metas.map((x: { id: string }) => x.id)).toEqual(['tt0000002'])
+    // A catalogue the add-on never declared is not asked for.
+    fake.calls.length = 0
+    expect((await s.request(`/addon/${halo}/catalog/movie/${top.id.replace(/-top$/, '-secret')}.json`)).status).toBe(502)
+    expect(fake.calls).toEqual([])
+  })
+
+  it("describes titles by Halo's rules: first add-on that knows the id, plus cast photos from TMDB", async () => {
+    const { get } = await linked()
+    const film = (await get('/meta/movie/tt0000001.json')).meta
+    expect(film.name).toBe('Old Film')
+    expect(film.app_extras.cast).toEqual([{ name: 'Ann Actor', character: 'Lead', photo: 'https://img.test/a.jpg', tmdbId: 7 }, { name: 'Bad Photo' }])
+    // The first add-on's miss is skipped; TMDB, asked by IMDb id for cast, is not asked for details.
+    expect((await get('/meta/movie/tt0000009.json')).meta).toBeNull()
+    expect((await get('/meta/series/tmdb:55.json')).meta.name).toBe('TMDB Show')
+  })
+
+  it("never asks them about this server's own titles", async () => {
+    const { s, halo, fake } = await linked()
+    fake.calls.length = 0
+    expect((await s.request(`/addon/${halo}/meta/movie/lms:AAAAAAAAAAAAAAAA.json`)).status).toBe(404)
+    expect(fake.calls).toEqual([])
+  })
+})
+
+describe('default add-ons', () => {
+  it('are added once, stay removed when removed, and get their manifests when reachable', async () => {
+    const { addDefaultAddons, DEFAULT_ADDONS } = await import('../src/links/defaults.js')
+    const manifests: Routes = {}
+    for (const a of DEFAULT_ADDONS) manifests[`${a.url}/manifest.json`] = { id: a.name, name: a.name, types: ['movie'], resources: ['meta'] }
+    const fake = fakeFetch(manifests)
+    const s = makeServer({ fetch: fake.fn })
+    const cookie = await s.claim()
+    expect(addDefaultAddons(s.deps.db, new Date())).toBe(3)
+    const listed = await (await s.request('/api/links', { cookie })).json()
+    expect(listed.map((l: { name: string }) => l.name)).toEqual(['Cinemeta', 'OpenSubtitles v3', 'The Movie Database'])
+
+    await s.deps.links.fillManifests()
+    expect(s.deps.links.addons().map((a) => a.manifest.id)).toEqual(['Cinemeta', 'OpenSubtitles v3', 'The Movie Database'])
+
+    await s.request(`/api/links/${listed[1].id}`, { method: 'DELETE', cookie })
+    expect(addDefaultAddons(s.deps.db, new Date())).toBe(0)
+    expect((await (await s.request('/api/links', { cookie })).json())).toHaveLength(2)
+    // Nothing internal shows up in the console's settings.
+    expect(JSON.stringify(await (await s.request('/api/settings', { cookie })).json())).not.toContain('internal')
   })
 })

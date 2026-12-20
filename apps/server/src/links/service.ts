@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, asc, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { openText } from '../auth/crypto.js'
 import type { Db } from '../db/client.js'
@@ -15,6 +15,9 @@ type LinkRow = typeof linkedServices.$inferSelect
 const Http = z.string().max(16_384).refine((u) => /^https?:\/\//i.test(u), 'http(s) only')
 const Text = (max: number) => z.string().max(max)
 
+/** A catalogue as an add-on declares it; its other fields (extra, genres, ...) are passed on to apps as they are. */
+const AddonCatalog = z.looseObject({ type: Text(64), id: Text(256), name: Text(256).optional() })
+
 export const AddonManifest = z.object({
   id: Text(256),
   name: Text(256),
@@ -24,8 +27,95 @@ export const AddonManifest = z.object({
   resources: z
     .array(z.union([Text(64), z.object({ name: Text(64), types: z.array(Text(64)).max(50).optional(), idPrefixes: z.array(Text(64)).max(50).optional() })]))
     .max(50),
+  catalogs: z.array(AddonCatalog).max(100).default([]),
 })
 export type AddonManifest = z.infer<typeof AddonManifest>
+export type AddonCatalog = z.infer<typeof AddonCatalog>
+
+/** What a linked add-on is asked for: everything an app could want from it. */
+const PASSED_ON = ['catalog', 'meta', 'stream', 'subtitles']
+
+/**
+ * Title details follow Halo's own resolution rules (packages/core addon/resolve.ts),
+ * so a title looks the same whether Halo asks the add-ons itself or through this server:
+ * the first add-on that describes the id wins, and the TMDB add-on, asked by IMDb id
+ * though its manifest claims only `tmdb:` ids, adds a cast with photos when the answer has none.
+ */
+const PICTURED_CAST_ADDONS: ReadonlySet<string> = new Set(['tmdb-addon'])
+const IMDB_ID = /^tt\d{1,10}$/
+const MAX_CAST = 40
+const MAX_CAST_TEXT = 200
+const MAX_PHOTO_URL = 1_000
+
+/** Halo's limits on catalogue extras, so a request Halo would refuse is refused here too. */
+export function catalogExtraProblem(extra: Record<string, string>): string | null {
+  const keys = Object.keys(extra)
+  if (keys.length > 8) return 'too many extra params'
+  if (keys.some((k) => k.length > 64) || Object.values(extra).some((v) => v.length > 256)) return 'extra param too long'
+  return null
+}
+
+/** Whether an answer names a title. Add-ons answer 200 with `{ meta: null }` or `{}` for ids they don't know: a miss. */
+function describesTitle(res: unknown): res is { meta: Record<string, unknown> } {
+  if (typeof res !== 'object' || res === null) return false
+  const meta = (res as { meta?: unknown }).meta
+  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return false
+  const id = (meta as { id?: unknown }).id
+  return typeof id === 'string' && id.length > 0
+}
+
+function boundedText(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  return text && text.length <= MAX_CAST_TEXT ? text : null
+}
+
+function httpsUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > MAX_PHOTO_URL) return null
+  try {
+    return new URL(value).protocol === 'https:' ? value : null
+  } catch {
+    return null
+  }
+}
+
+function positiveSafeInteger(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
+interface CastMember {
+  name: string
+  character?: string
+  photo?: string
+  tmdbId?: number
+}
+
+/** A cast from another service as bounded text and https photos; null unless someone has a photo. */
+export function sanitizeCast(raw: unknown): CastMember[] | null {
+  if (!Array.isArray(raw)) return null
+  const cast: CastMember[] = []
+  for (const entry of raw) {
+    if (cast.length >= MAX_CAST) break
+    if (!entry || typeof entry !== 'object') continue
+    const { name, character, photo, tmdbId, id } = entry as Record<string, unknown>
+    const cleanName = boundedText(name)
+    if (!cleanName) continue
+    const person: CastMember = { name: cleanName }
+    const part = boundedText(character)
+    if (part) person.character = part
+    const picture = httpsUrl(photo)
+    if (picture) person.photo = picture
+    const personId = positiveSafeInteger(tmdbId) ?? positiveSafeInteger(id)
+    if (personId !== null) person.tmdbId = personId
+    cast.push(person)
+  }
+  return cast.some((p) => p.photo) ? cast : null
+}
+
+function hasPicturedCast(meta: Record<string, unknown>): boolean {
+  const cast = (meta.app_extras as { cast?: unknown } | undefined)?.cast
+  return Array.isArray(cast) && cast.some((p) => Boolean((p as { photo?: unknown } | null)?.photo))
+}
 
 const Subtitle = z.object({ id: Text(512), url: Http, lang: Text(64) })
 const Stream = z.object({
@@ -71,15 +161,15 @@ function each<T>(schema: z.ZodType<T>, list: unknown, max: number): T[] {
   return out
 }
 
-/** Whether an add-on's manifest says it answers `resource` for this type and id. */
-export function addonServes(m: AddonManifest, resource: string, type: string, id: string): boolean {
+/** Whether an add-on's manifest says it answers `resource` for this type and id (any id when left out). */
+export function addonServes(m: Pick<AddonManifest, 'types' | 'idPrefixes' | 'resources'>, resource: string, type: string, id?: string): boolean {
   for (const r of m.resources) {
     const name = typeof r === 'string' ? r : r.name
     if (name !== resource) continue
     const types = typeof r === 'string' ? m.types : (r.types ?? m.types)
     const prefixes = typeof r === 'string' ? m.idPrefixes : (r.idPrefixes ?? m.idPrefixes)
     if (!types.includes(type)) continue
-    if (prefixes && prefixes.length && !prefixes.some((p) => id.startsWith(p))) continue
+    if (id !== undefined && prefixes && prefixes.length && !prefixes.some((p) => id.startsWith(p))) continue
     return true
   }
   return false
@@ -104,6 +194,10 @@ export class LinkedServices {
   /** Which linked provider a foreign track link came from. */
   private owners = new TtlCache<number>(6 * 60 * 60 * 1000, 20_000)
   private streams = new TtlCache<unknown>(60 * 1000, 2000)
+  private catalogs = new TtlCache<unknown>(5 * 60 * 1000, 1000)
+  private metas = new TtlCache<{ meta: Record<string, unknown> } | null>(10 * 60 * 1000, 2000)
+  /** When each add-on without a stored manifest was last asked for one. */
+  private manifestTries = new Map<number, number>()
 
   constructor(private readonly deps: LinkDeps) {}
 
@@ -111,8 +205,93 @@ export class LinkedServices {
     return this.deps.fetch ?? fetch
   }
 
+  /** Enabled services of a kind, in the order they were added: the order add-ons are asked in. */
   enabled(kind: 'addon' | 'provider'): LinkRow[] {
-    return this.deps.db.select().from(linkedServices).where(and(eq(linkedServices.kind, kind), eq(linkedServices.enabled, true))).all()
+    return this.deps.db
+      .select()
+      .from(linkedServices)
+      .where(and(eq(linkedServices.kind, kind), eq(linkedServices.enabled, true)))
+      .orderBy(asc(linkedServices.createdAt), asc(linkedServices.id))
+      .all()
+  }
+
+  /**
+   * Fetches the manifest of any enabled add-on that has none stored yet (the built-in
+   * ones are added before the server has been online). Each is retried at most every
+   * ten minutes, so an add-on that is down costs nothing between tries.
+   */
+  async fillManifests(): Promise<void> {
+    const now = this.deps.now().getTime()
+    const missing = this.enabled('addon').filter((l) => !l.manifest && now - (this.manifestTries.get(l.id) ?? 0) > 10 * 60 * 1000)
+    await Promise.all(
+      missing.map(async (link) => {
+        this.manifestTries.set(link.id, now)
+        try {
+          const { manifest } = await this.probeAddon(link.url)
+          this.deps.db.update(linkedServices).set({ manifest: JSON.stringify(manifest), lastError: null, lastCheckAt: this.deps.now() }).where(eq(linkedServices.id, link.id)).run()
+          this.manifestTries.delete(link.id)
+        } catch (err) {
+          this.note(link, err instanceof LinkError ? err.message : 'The service could not be read.')
+        }
+      }),
+    )
+  }
+
+  /** Enabled add-ons with the manifest they were linked with. */
+  addons(): Array<{ link: LinkRow; manifest: AddonManifest }> {
+    const out: Array<{ link: LinkRow; manifest: AddonManifest }> = []
+    for (const link of this.enabled('addon')) {
+      const manifest = parseManifest(link)
+      if (manifest) out.push({ link, manifest })
+    }
+    return out
+  }
+
+  // -- Catalogues and title details: passed on in the Halo add-on --
+
+  /** One catalogue of one linked add-on, as it answered; null when it can't be had. */
+  async addonCatalog(linkPublicId: string, type: string, catalogId: string, extra: Record<string, string>): Promise<{ metas: unknown[] } | null> {
+    const found = this.addons().find((a) => a.link.publicId === linkPublicId)
+    if (!found || !found.manifest.catalogs.some((c) => c.type === type && c.id === catalogId)) return null
+    const pairs = Object.entries(extra).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    const url = `${found.link.url}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(catalogId)}${pairs.length ? `/${pairs.join('&')}` : ''}.json`
+    const cached = this.catalogs.get(url)
+    const raw = cached ?? (await this.ask(found.link, url, { timeoutMs: 10_000 }))
+    if (raw === null) return null
+    if (!cached) this.catalogs.set(url, raw)
+    const metas = (raw as { metas?: unknown }).metas
+    return { metas: Array.isArray(metas) ? metas.filter((m) => typeof m === 'object' && m !== null && typeof (m as { id?: unknown }).id === 'string').slice(0, 500) : [] }
+  }
+
+  /** A title's details from the linked add-ons, by Halo's rules (see PICTURED_CAST_ADDONS); null when none describes it. */
+  async addonMeta(type: string, id: string): Promise<{ meta: Record<string, unknown> } | null> {
+    const key = `${type}\n${id}`
+    const hit = this.metas.get(key)
+    if (hit !== undefined) return hit
+    const addons = this.addons()
+    const castSource = IMDB_ID.test(id)
+      ? addons.find((a) => PICTURED_CAST_ADDONS.has(a.manifest.id) && addonServes(a.manifest, 'meta', type))
+      : undefined
+    const metaUrl = (link: LinkRow) => `${link.url}/meta/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`
+    const first = async () => {
+      for (const a of addons) {
+        if (!addonServes(a.manifest, 'meta', type, id)) continue
+        const res = await this.ask(a.link, metaUrl(a.link), { timeoutMs: 10_000 })
+        if (describesTitle(res)) return res
+      }
+      return null
+    }
+    const [res, cast] = await Promise.all([
+      first(),
+      castSource ? this.ask(castSource.link, metaUrl(castSource.link), { timeoutMs: 10_000 }).then((r) => sanitizeCast((r as { meta?: { app_extras?: { cast?: unknown } } } | null)?.meta?.app_extras?.cast)) : Promise.resolve(null),
+    ])
+    let out = res
+    if (res && cast && !hasPicturedCast(res.meta)) {
+      out = { ...res, meta: { ...res.meta, app_extras: { ...(res.meta.app_extras as object | undefined), cast } } }
+    }
+    // Misses are remembered too, briefly, so an unknown id doesn't ask every add-on again at once.
+    this.metas.set(key, out)
+    return out
   }
 
   token(link: LinkRow): string | null {
@@ -148,8 +327,8 @@ export class LinkedServices {
     const raw = await fetchJson(`${base}/manifest.json`, { timeoutMs: 10_000 }, this.fetch)
     const parsed = AddonManifest.safeParse(raw)
     if (!parsed.success) throw new LinkError("That address doesn't serve an add-on manifest.")
-    const serves = parsed.data.resources.some((r) => ['stream', 'subtitles'].includes(typeof r === 'string' ? r : r.name))
-    if (!serves) throw new LinkError('That add-on offers no streams or subtitles to merge.')
+    const serves = parsed.data.resources.some((r) => PASSED_ON.includes(typeof r === 'string' ? r : r.name))
+    if (!serves) throw new LinkError('That add-on offers nothing this server can pass on.')
     return { base, manifest: parsed.data }
   }
 
