@@ -69,7 +69,7 @@ export function ConnectPage() {
         app="Last Music Player"
         canCreate={canCreate}
         onCreate={() => setCreating('lmp')}
-        steps={['Create a key for Last Music Player.', 'In the Player, open Settings, Provider.', 'Paste the server address as the provider address, and the key as the API key.']}
+        steps={['Create a key for Last Music Player.', 'In the Player, open Settings and choose API key as the source.', 'Under Provider connection, paste the server address as the Provider URL, and the key as the API key.']}
       >
         <Addresses here={here} outside={outside} path="" />
       </AppBox>

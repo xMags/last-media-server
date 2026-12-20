@@ -105,7 +105,7 @@ export function NewKeyDialog({ users, initialApp = 'halo', onClose, onSaved }: {
             </>
           )}
           {app === 'lmp' && (
-            <Field label="Provider address" hint="In Last Music Player, open Settings, Provider, and paste this address and the key.">
+            <Field label="Provider address" hint="In Last Music Player's Settings, choose API key, then paste this as the Provider URL and the key as the API key.">
               <div className="secret"><span>{settings?.outsideUrl || window.location.origin}</span><CopyButton text={settings?.outsideUrl || window.location.origin} /></div>
             </Field>
           )}
