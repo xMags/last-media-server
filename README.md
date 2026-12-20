@@ -18,7 +18,8 @@ link.
 - **A browser console** to add folders, fix unmatched titles, manage people and
   their keys, and link other servers.
 - **People and keys**: one owner, any number of people with their own
-  revocable keys and per-library access.
+  revocable keys and per-library access. Invited people can sign in with your
+  OpenID Connect provider and manage their own keys.
 - **No accounts needed elsewhere**: metadata comes from tags, local files and
   a free public catalogue. A TMDB key is optional.
 
@@ -42,6 +43,7 @@ Open `http://<your-server>:4810`, enter the setup code, and add your folders.
 - [Connecting Subsonic apps](docs/subsonic.md)
 - [Reaching it away from home](docs/outside-access.md)
 - [Linked services](docs/linked-services.md)
+- [Single sign-on](docs/single-sign-on.md)
 
 ## Security in brief
 
