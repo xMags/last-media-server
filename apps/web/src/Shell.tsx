@@ -9,6 +9,7 @@ import { OverviewPage } from './pages/Overview'
 import { SettingsPage } from './pages/Settings'
 import { UsersPage } from './pages/Users'
 import { Link, usePath } from './router'
+import { ServerStatusContext } from './serverStatus'
 import { useData } from './ui'
 
 const PAGES = {
@@ -27,7 +28,7 @@ const NARROW = new Set<string>(['/connect', '/settings'])
 export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const path = usePath()
   const Page = PAGES[path as keyof typeof PAGES] ?? OverviewPage
-  // The sidebar count and the online dot come from one light poll.
+  // The sidebar count, the offline banner and the status on Settings come from one light poll.
   const { data: overview, error } = useData(() => api<Overview>('/overview'), [], 10_000)
   const [offline, setOffline] = useState(false)
   useEffect(() => setOffline(error !== null && overview !== null), [error, overview])
@@ -62,11 +63,6 @@ export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           {nav('/linked', 'Linked services', <I.Share />)}
           {nav('/settings', 'Settings', <I.Sliders />)}
           <div className="nav-foot">
-            <div className="row" style={{ gap: 8, fontSize: 12.5, color: 'var(--text-3)' }}>
-              <span className={`dot${offline ? ' off' : ''}`} />
-              {offline ? 'Offline' : 'Online'}
-              <span className="mono" style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text-5)' }}>{overview ? `v${overview.version}` : ''}</span>
-            </div>
             <div className="row" style={{ gap: 10, flexWrap: 'nowrap' }}>
               <span className="avatar">{me.name.slice(0, 1).toUpperCase()}</span>
               <span style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
@@ -78,7 +74,9 @@ export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           </div>
         </nav>
         <main className={NARROW.has(path) ? 'page narrow' : 'page'}>
-          <Page />
+          <ServerStatusContext.Provider value={{ online: !offline, version: overview?.version ?? null }}>
+            <Page />
+          </ServerStatusContext.Provider>
         </main>
       </div>
     </>

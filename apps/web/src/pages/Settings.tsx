@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { type Settings, api, errorText } from '../api'
+import { useServerStatus } from '../serverStatus'
 import { type ThemeChoice, setThemeChoice, themeChoice } from '../theme'
 import { useData } from '../ui'
 
@@ -163,6 +164,22 @@ function PasswordBox() {
   )
 }
 
+function AboutBox({ settings }: { settings: Settings }) {
+  const status = useServerStatus()
+  return (
+    <section className="box">
+      <h2>About this server</h2>
+      <dl className="dl">
+        <dt>Status</dt>
+        <dd>{status.online ? <span className="chip ok"><span className="dot" />Online</span> : <span className="chip bad"><span className="dot off" />Can't reach</span>}</dd>
+        <dt>Version</dt><dd className="mono" style={{ fontSize: 12.5 }}>{status.version ?? '·'}</dd>
+        <dt>Media folder</dt><dd className="mono" style={{ fontSize: 12.5 }}>{settings.mediaRoot}</dd>
+        <dt>Port</dt><dd className="mono" style={{ fontSize: 12.5 }}>{settings.port}</dd>
+      </dl>
+    </section>
+  )
+}
+
 export function SettingsPage() {
   const { data, error, reload } = useData(() => api<Settings>('/settings'))
   const [key, setKey] = useState(0)
@@ -179,13 +196,8 @@ export function SettingsPage() {
           <ServerBox settings={data} onSaved={reload} />
           <ScanningBox settings={data} onSaved={reload} />
           <PasswordBox />
-          <section className="box">
-            <h2>Container</h2>
-            <dl className="dl">
-              <dt>Media folder</dt><dd className="mono" style={{ fontSize: 12.5 }}>{data.mediaRoot}</dd>
-              <dt>Port</dt><dd className="mono" style={{ fontSize: 12.5 }}>{data.port}</dd>
-            </dl>
-          </section>
+          <AboutBox settings={data} />
+
         </div>
       )}
     </>
