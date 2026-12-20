@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+# Local run data (database, secrets, artwork cache)
+/config/
+/dev-data/
