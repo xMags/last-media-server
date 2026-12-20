@@ -95,6 +95,7 @@ function SsoBox({ config, onSaved }: { config: SsoConfig; onSaved: () => void })
   const [clientId, setClientId] = useState(config.clientId)
   const [clientSecret, setClientSecret] = useState('')
   const [label, setLabel] = useState(config.label)
+  const [haloClientId, setHaloClientId] = useState(config.haloClientId)
   const [error, setError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
@@ -106,7 +107,7 @@ function SsoBox({ config, onSaved }: { config: SsoConfig; onSaved: () => void })
     setBusy(true)
     try {
       // An empty secret field keeps the saved secret.
-      const body = { enabled, issuer: issuer.trim(), clientId: clientId.trim(), label: label.trim(), ...(clientSecret && { clientSecret }) }
+      const body = { enabled, issuer: issuer.trim(), clientId: clientId.trim(), label: label.trim(), haloClientId: haloClientId.trim(), ...(clientSecret && { clientSecret }) }
       await api('/sso/config', { method: 'PUT', body })
       setClientSecret('')
       setSavedAt(Date.now())
@@ -149,6 +150,21 @@ function SsoBox({ config, onSaved }: { config: SsoConfig; onSaved: () => void })
           {config.redirectUris.map((u) => <Secret key={u} value={u} />)}
         </div>
       </div>
+      <Setting label="Halo client ID" hint="A public client at your provider for the Halo app, so members can sign in to Halo with this server. Leave empty to turn it off." htmlFor="sso-halo">
+        <input id="sso-halo" className="input mono" value={haloClientId} onChange={(e) => setHaloClientId(e.target.value)} spellCheck={false} autoComplete="off" />
+      </Setting>
+      {config.haloClientId && (
+        <div className="setting">
+          <div className="setting-text">
+            <span>Halo</span>
+            <small>Members enter the first address in Halo under Use another server. Add the second to the Halo client as its redirect address.</small>
+          </div>
+          <div className="setting-control" style={{ flexDirection: 'column', gap: 6 }}>
+            <Secret value={config.haloAddress} />
+            <Secret value={config.haloRedirectUri} />
+          </div>
+        </div>
+      )}
       <Footer error={error} savedAt={savedAt}><button type="submit" className="btn primary" disabled={busy}>{busy && enabled ? 'Checking provider…' : 'Save'}</button></Footer>
     </form>
   )

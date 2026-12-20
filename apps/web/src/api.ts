@@ -99,6 +99,12 @@ export interface SsoConfig {
   label: string
   /** Return addresses to register with the provider. */
   redirectUris: string[]
+  /** The provider's client for the Halo app; '' while signing in to Halo is off. */
+  haloClientId: string
+  /** The return address the Halo client must allow. */
+  haloRedirectUri: string
+  /** The server address people type into Halo. */
+  haloAddress: string
 }
 
 export interface InviteInfo { serverName: string; name: string; label: string; enabled: boolean }
