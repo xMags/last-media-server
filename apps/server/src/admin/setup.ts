@@ -29,7 +29,7 @@ export function setupRoutes(deps: AppDeps) {
   app.get('/', (c) => c.json({ claimed: ownerExists(deps) }))
 
   app.post('/claim', async (c) => {
-    const ip = clientIp(c)
+    const ip = clientIp(c, deps)
     const wait = attempts.retryAfter(ip)
     if (wait > 0) {
       throw new ApiError(429, 'too_many_attempts', 'Too many attempts. Try again later.', { 'Retry-After': String(wait) })

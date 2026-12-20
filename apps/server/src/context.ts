@@ -1,6 +1,8 @@
 import type { Context } from 'hono'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import type { SetupCode } from './auth/setupCode.js'
+import { getSetting } from './config/settings.js'
+import { clientAddress } from './http/clientAddress.js'
 import type { UserRow } from './auth/sessions.js'
 import type { Env } from './config/env.js'
 import type { Db } from './db/client.js'
@@ -34,11 +36,13 @@ export interface AppEnv {
   }
 }
 
-/** The peer address of the connection. Behind a reverse proxy this is the proxy. */
-export function clientIp(c: Context): string {
+/** Where the request came from: the connection's address, or the proxy's report of it when the owner says there is one. */
+export function clientIp(c: Context, deps: Pick<AppDeps, 'db'>): string {
+  let peer = 'unknown'
   try {
-    return getConnInfo(c).remote.address ?? 'unknown'
+    peer = getConnInfo(c).remote.address ?? 'unknown'
   } catch {
-    return 'unknown'
+    // Not a real socket (tests); keep 'unknown'.
   }
+  return clientAddress(peer, c.req.header('x-forwarded-for'), getSetting(deps.db, 'behindProxy'))
 }

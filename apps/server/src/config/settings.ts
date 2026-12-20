@@ -17,6 +17,8 @@ export const SETTINGS = {
   metadataLanguage: { schema: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/), default: 'en' },
   /** The owner's own TMDB key; optional. */
   tmdbKey: { schema: z.string().trim().max(256), default: '' },
+  /** Whether a reverse proxy or tunnel on the home network forwards requests here; see http/clientAddress.ts. */
+  behindProxy: { schema: z.boolean(), default: false },
 } as const
 
 export type SettingKey = keyof typeof SETTINGS

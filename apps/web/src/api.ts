@@ -118,6 +118,7 @@ export interface Settings {
   rescanHours: number
   metadataLanguage: string
   tmdbKeySet: boolean
+  behindProxy: boolean
   port: number
   mediaRoot: string
 }

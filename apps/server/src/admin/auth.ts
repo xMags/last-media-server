@@ -30,7 +30,7 @@ export function authRoutes(deps: AppDeps) {
   const app = new Hono<AppEnv>()
 
   app.post('/login', async (c) => {
-    const ip = clientIp(c)
+    const ip = clientIp(c, deps)
     const wait = Math.max(perIp.retryAfter(ip), overall.retryAfter('all'))
     if (wait > 0) {
       throw new ApiError(429, 'too_many_attempts', 'Too many attempts. Try again later.', { 'Retry-After': String(wait) })

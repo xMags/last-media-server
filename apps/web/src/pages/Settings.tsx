@@ -9,6 +9,7 @@ function Saved({ at }: { at: number | null }) {
 function ServerBox({ settings, onSaved }: { settings: Settings; onSaved: () => void }) {
   const [serverName, setServerName] = useState(settings.serverName)
   const [outsideUrl, setOutsideUrl] = useState(settings.outsideUrl)
+  const [behindProxy, setBehindProxy] = useState(settings.behindProxy)
   const [error, setError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
@@ -16,7 +17,7 @@ function ServerBox({ settings, onSaved }: { settings: Settings; onSaved: () => v
     e.preventDefault()
     setError(null)
     try {
-      await api('/settings', { method: 'PATCH', body: { serverName, outsideUrl: outsideUrl.trim() } })
+      await api('/settings', { method: 'PATCH', body: { serverName, outsideUrl: outsideUrl.trim(), behindProxy } })
       setSavedAt(Date.now())
       onSaved()
     } catch (err) {
@@ -34,6 +35,10 @@ function ServerBox({ settings, onSaved }: { settings: Settings; onSaved: () => v
         <Field label="Outside address" hint="The address that reaches this server from outside your home, through your own domain, reverse proxy or tunnel. Leave empty for home network only.">
           <input className="input mono" value={outsideUrl} onChange={(e) => setOutsideUrl(e.target.value)} placeholder="https://media.example.com" inputMode="url" />
         </Field>
+        <div className="field">
+          <label className="check"><input type="checkbox" checked={behindProxy} onChange={(e) => setBehindProxy(e.target.checked)} />Behind a reverse proxy or tunnel</label>
+          <span className="muted" style={{ paddingLeft: 26 }}>Turn on if outside visitors reach this server through a proxy or tunnel on your network. Sign-in limits then count each visitor separately instead of all together. Leave off otherwise.</span>
+        </div>
         {error && <div className="notice error" role="alert">{error}</div>}
         <div className="row"><button type="submit" className="btn primary">Save</button><Saved at={savedAt} /></div>
       </div>
