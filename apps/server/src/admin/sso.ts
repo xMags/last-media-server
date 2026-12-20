@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { openText, sealText } from '../auth/crypto.js'
 import { createSession } from '../auth/sessions.js'
 import { SSO_CALLBACK_PATH, SsoError } from '../auth/sso.js'
+import { HALO_REDIRECT_URI } from '../halo/auth.js'
 import { sha256Hex } from '../auth/tokens.js'
 import { getSetting, setSettings } from '../config/settings.js'
 import type { AppDeps, AppEnv } from '../context.js'
@@ -63,6 +64,8 @@ const ConfigBody = z.object({
   /** Left out keeps the saved secret; '' clears it (a public client). */
   clientSecret: z.string().max(2048).optional(),
   label: z.string().trim().min(1).max(40),
+  /** The provider's client id for the Halo app; left out keeps the saved one, '' turns Halo sign-in off. */
+  haloClientId: z.string().trim().max(512).optional(),
 })
 
 function liveInvite(db: Db, tokenHash: string, now: Date) {
@@ -227,6 +230,10 @@ export function ssoRoutes(deps: AppDeps) {
       clientSecretSet: s.clientSecret !== '',
       label: s.label,
       redirectUris: [...new Set([outsideCallback, here].filter((u): u is string => u !== null))],
+      haloClientId: getSetting(db, 'haloClientId'),
+      /** What the Halo client must be allowed to send people back to: the app's own loopback page. */
+      haloRedirectUri: HALO_REDIRECT_URI,
+      haloAddress: `${outside ? outside.replace(/\/+$/, '') : publicOrigin(c)}/halo`,
     }
   }
 
@@ -254,6 +261,7 @@ export function ssoRoutes(deps: AppDeps) {
         ssoClientId: body.clientId,
         ssoClientSecret: body.clientSecret === undefined ? getSetting(db, 'ssoClientSecret') : sso.sealSecret(body.clientSecret),
         ssoLabel: body.label,
+        ...(body.haloClientId !== undefined && { haloClientId: body.haloClientId }),
       })
       // Accounts from another provider can't be matched any more: unlink them.
       if (issuerChanged) db.delete(userIdentities).run()

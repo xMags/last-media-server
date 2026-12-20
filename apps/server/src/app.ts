@@ -16,6 +16,7 @@ import { sameOriginWrites } from './admin/middleware.js'
 import { setupRoutes } from './admin/setup.js'
 import { meRoutes } from './admin/me.js'
 import { ssoRoutes } from './admin/sso.js'
+import { haloRoutes } from './halo/routes.js'
 import { userRoutes } from './admin/users.js'
 import type { AppDeps, AppEnv } from './context.js'
 import { ApiError, handleError } from './http/errors.js'
@@ -54,12 +55,13 @@ export function createApp(deps: AppDeps) {
   app.route('/addon', addonRoutes(deps))
   app.route('/v1', providerRoutes(deps))
   app.route('/rest', subsonicRoutes(deps))
+  app.route('/halo', haloRoutes(deps))
 
   // The admin console: every other GET is one of its pages or files.
   const serveConsole = deps.webDir ? consoleHandler(deps.webDir) : null
   app.on(['GET', 'HEAD'], '*', (c) => {
     const p = c.req.path
-    if (p === '/api' || /^\/(api|media|addon|v1|rest)\//.test(p)) throw new ApiError(404, 'not_found', 'No such endpoint.')
+    if (p === '/api' || /^\/(api|media|addon|v1|rest)\//.test(p) || /^\/halo(\/|$)/.test(p)) throw new ApiError(404, 'not_found', 'No such endpoint.')
     if (!serveConsole) return c.text('The admin console is not built. Run pnpm build.', 404)
     return serveConsole(c)
   })

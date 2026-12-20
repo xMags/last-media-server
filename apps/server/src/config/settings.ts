@@ -31,10 +31,15 @@ export const SETTINGS = {
   ssoClientSecret: { schema: z.string().max(4096), default: '' },
   /** Shown on the sign-in button: "Sign in with <label>". */
   ssoLabel: { schema: z.string().trim().min(1).max(40), default: 'single sign-on' },
+  /**
+   * The provider's client id for the Halo app (a public client), used to sign in to
+   * Halo with this server (halo/routes.ts). Access tokens must name it as audience.
+   */
+  haloClientId: { schema: z.string().trim().max(512), default: '' },
 } as const
 
 /** Settings the generic settings route may not touch. */
-export const SSO_SETTING_KEYS = ['ssoEnabled', 'ssoIssuer', 'ssoClientId', 'ssoClientSecret', 'ssoLabel'] as const satisfies readonly SettingKey[]
+export const SSO_SETTING_KEYS = ['ssoEnabled', 'ssoIssuer', 'ssoClientId', 'ssoClientSecret', 'ssoLabel', 'haloClientId'] as const satisfies readonly SettingKey[]
 
 export type SettingKey = keyof typeof SETTINGS
 export type SettingValue<K extends SettingKey> = z.infer<(typeof SETTINGS)[K]['schema']>

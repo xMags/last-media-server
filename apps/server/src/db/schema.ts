@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 /**
  * Integer `id` columns never leave the server. Anything a client sees or sends
@@ -356,6 +356,79 @@ export const linkedServices = sqliteTable('linked_services', {
   lastError: text('last_error'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (t) => [uniqueIndex('linked_services_kind_url').on(t.kind, t.url)])
+
+/*
+ * What a member keeps in Halo when signed in with this server (halo/routes.ts):
+ * their own add-ons, library, watch history and app settings. The shapes and
+ * the sync rules follow Halo's own server (apps/api/src/schema.ts), so the app
+ * cannot tell the two apart. Times are Unix milliseconds as the app sends them.
+ */
+
+/** A member's own add-ons, in their order. Add-ons for everyone are the server's own and its linked ones. */
+export const haloAddons = sqliteTable(
+  'halo_addons',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    transportUrl: text('transport_url').notNull(),
+    /** Opaque id the app addresses the add-on by, so its address never has to travel back. */
+    id: text('id').notNull(),
+    /** The manifest as fetched when the add-on was added (JSON). */
+    manifest: text('manifest').notNull(),
+    position: integer('position').notNull(),
+    hideCatalogs: integer('hide_catalogs', { mode: 'boolean' }).notNull().default(false),
+    addedAt: integer('added_at').notNull(),
+  },
+  (t) => [uniqueIndex('halo_addons_user_url').on(t.userId, t.transportUrl), uniqueIndex('halo_addons_id').on(t.id)],
+)
+
+export const haloLibrary = sqliteTable(
+  'halo_library',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    id: text('id').notNull(),
+    type: text('type').notNull(),
+    name: text('name').notNull(),
+    poster: text('poster'),
+    addedAt: integer('added_at').notNull(),
+    /** Set on removal: the row stays as a tombstone so the removal reaches every device. */
+    removedAt: integer('removed_at'),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [uniqueIndex('halo_library_pk').on(t.userId, t.id)],
+)
+
+export const haloWatchStates = sqliteTable(
+  'halo_watch_states',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    videoId: text('video_id').notNull(),
+    itemId: text('item_id').notNull(),
+    positionSec: real('position_sec').notNull(),
+    durationSec: real('duration_sec').notNull(),
+    watched: integer('watched', { mode: 'boolean' }).notNull(),
+    name: text('name'),
+    poster: text('poster'),
+    /** Set on removal from the history; reads leave such rows out. */
+    removedAt: integer('removed_at'),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [uniqueIndex('halo_watch_states_pk').on(t.userId, t.videoId), index('halo_watch_states_item').on(t.userId, t.itemId)],
+)
+
+export const haloSettings = sqliteTable('halo_settings', {
+  userId: integer('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  /** The app's settings object (JSON). */
+  value: text('value').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+})
 
 export const settings = sqliteTable('settings', {
   key: text('key').primaryKey(),

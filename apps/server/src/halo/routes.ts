@@ -1,0 +1,584 @@
+import { randomUUID } from 'node:crypto'
+import { and, asc, eq, isNull, notInArray, sql } from 'drizzle-orm'
+import { Hono, type Context } from 'hono'
+import type { JWTVerifyGetKey } from 'jose'
+import { z } from 'zod'
+import type { AppDeps } from '../context.js'
+import { haloAddons, haloLibrary, haloSettings, haloWatchStates } from '../db/schema.js'
+import { fetchJson } from '../links/http.js'
+import { addonRoutes, type OwnFilesOnly } from '../surfaces/addon.js'
+import { publicOrigin } from '../surfaces/common.js'
+import { haloAccessKey } from './accountKey.js'
+import { HALO_SCOPES, HaloAuth, type HaloAuthVariables, type HaloUser } from './auth.js'
+import { parseManifest } from './core/addon/manifest.js'
+import {
+  catalogExtraProblem,
+  fetchCatalog,
+  fetchManifests,
+  MAX_BINGE_GROUP_LENGTH,
+  RESOLVE_TIMEOUT_MS,
+  resolveMetaWithCast,
+  resolveNextEpisode,
+  resolveStreams,
+  resolveSubtitles,
+  subtitleQueryProblem,
+  type ResolvableAddon,
+  type ResolveContext,
+} from './core/addon/resolve.js'
+import type { Manifest } from './core/addon/types.js'
+import type { AddonEntry, LibraryItem, WatchState } from './core/api/types.js'
+import { safeFetch as guardedFetch } from './core/safeFetch.js'
+import { ProxyTargetError } from './core/proxyGuard.js'
+import { MAX_LINE_MBPS, MAX_RUNTIME_SECONDS, MAX_SCREEN_HEIGHT, rankStreamResults } from './core/sources/ranking.js'
+
+/**
+ * Halo's account API, so a member can sign in to Halo with this server and
+ * keep their add-ons, library, watch history and settings here. The routes,
+ * their checks and their sync rules follow Halo's own server
+ * (apps/api/src/app.ts in the Halo repository) route for route; lookups and
+ * ranking run Halo's own code (./core). Only what differs is written here:
+ *
+ * - Sign-in is the owner's provider, members only (./auth.ts).
+ * - The add-ons for everyone are this server's own files, then the add-ons
+ *   the owner linked, in the console's order. The owner manages them in the
+ *   console, so nobody is an administrator through Halo.
+ * - Addresses of the add-ons for everyone never reach the app: the files
+ *   add-on's carries the member's key, linked ones can carry the owner's.
+ * - No people search or link lookup: this server holds no TMDB token for them.
+ */
+
+// Client sends only transport URLs (array order = priority). Manifests are
+// always fetched here, so a client can never install a forged manifest.
+const addonUrlsSchema = z
+  .array(z.string().url())
+  .max(50)
+  .superRefine((urls, ctx) => {
+    const seen = new Set<string>()
+    for (const url of urls) {
+      if (seen.has(url)) ctx.addIssue({ code: 'custom', message: `duplicate transportUrl: ${url}` })
+      seen.add(url)
+    }
+  })
+
+const librarySchema = z.array(
+  z.object({
+    id: z.string().min(1),
+    type: z.string().min(1),
+    name: z.string().min(1),
+    poster: z.string().url().optional(),
+    addedAt: z.number().int().positive(),
+    removedAt: z.number().int().positive().optional(),
+    updatedAt: z.number().int().positive(),
+  }),
+)
+
+// Known fields checked, unknown ones kept, so a newer app's settings survive.
+const settingsSchema = z.object({
+  value: z.looseObject({
+    preferredAudioLang: z.string().max(8).optional(),
+    preferredSubtitleLang: z.string().max(8).optional(),
+    videoFitMode: z.enum(['cover', 'contain']).optional(),
+    subtitleScalePercent: z.number().int().min(50).max(200).optional(),
+    subtitleFontFamily: z.string().min(1).max(64).optional(),
+    subtitleOutline: z.enum(['none', 'thin', 'normal', 'thick']).optional(),
+    subtitleShadow: z.boolean().optional(),
+    playbackRate: z.number().min(0.25).max(4).optional(),
+    autoplayNextEpisode: z.boolean().optional(),
+    catalogLanguage: z.string().min(1).max(64).optional(),
+  }),
+  updatedAt: z.number().int().positive(),
+})
+
+const watchStatesSchema = z.array(
+  z.object({
+    videoId: z.string().min(1),
+    itemId: z.string().min(1),
+    positionSec: z.number().min(0),
+    durationSec: z.number().min(0),
+    watched: z.boolean(),
+    name: z.string().min(1).max(512).optional(),
+    poster: z.string().url().optional(),
+    removedAt: z.number().int().positive().optional(),
+    updatedAt: z.number().int().positive(),
+  }),
+)
+
+const addonPatchSchema = z.object({ hideCatalogs: z.boolean() })
+
+/** One optional ranking number: plain decimal digits within `max`; missing reads as unknown (0). */
+const rankingNumber = (max: number) =>
+  z
+    .string()
+    .max(24)
+    .regex(/^\d+(\.\d+)?$/)
+    .transform(Number)
+    .pipe(z.number().finite().min(0).max(max))
+    .optional()
+    .transform((value) => value ?? 0)
+
+const streamRankingQuerySchema = z.object({
+  lineMbps: rankingNumber(MAX_LINE_MBPS),
+  // Retired in Halo; still checked because older apps send it.
+  screenHeight: rankingNumber(MAX_SCREEN_HEIGHT),
+  runtimeSeconds: rankingNumber(MAX_RUNTIME_SECONDS),
+})
+
+/** Tries of one add-on list save that keeps losing a race with another before it gives up. */
+const ADDON_SAVE_ATTEMPTS = 3
+/** Thrown inside an add-on list transaction to roll it back: a URL it kept was removed meanwhile. */
+class AddonListChanged extends Error {}
+
+/** The id the app knows this server's own files add-on by. */
+const FILES_ADDON_ID = 'lms-files'
+const OWN_ADDONS_PROBLEM = 'ownAddons must be device'
+
+type Effective = AddonEntry & { transportUrl: string }
+
+export interface HaloRouteOptions {
+  /** Key source for token checks, for tests. Defaults to the provider's published keys. */
+  getKey?: JWTVerifyGetKey
+  /** Fetch for members' own add-ons, for tests. Defaults to Halo's guarded fetch, which refuses home-network addresses. */
+  memberFetch?: typeof fetch
+  /** Fetch for the owner's linked add-ons, for tests. */
+  linkFetch?: typeof fetch
+}
+
+export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
+  const { db } = deps
+  const auth = new HaloAuth({ db, sso: deps.sso, now: deps.now, ...(options.getKey && { getKey: options.getKey }) })
+  const memberFetch = options.memberFetch ?? guardedFetch
+  // The files add-on, asked in process rather than over the network.
+  const files = new Hono().route('/addon', addonRoutes(deps))
+
+  /** Linked add-ons are the owner's: they may be on the home network, so they go through the links fetch, not the guarded one. */
+  const linkedFetch = async (url: string): Promise<Response> => {
+    const body = await fetchJson(url, { timeoutMs: RESOLVE_TIMEOUT_MS, maxBytes: 4 * 1024 * 1024 }, options.linkFetch)
+    return Response.json(body)
+  }
+
+  /**
+   * The add-ons for everyone, as one member sees them, with the fetch that
+   * reaches each: the files add-on in process, linked add-ons through the
+   * links fetch, anything else (members' own) through Halo's guarded fetch.
+   */
+  const everyone = async (c: Context, user: HaloUser): Promise<{ global: Effective[]; ctx: ResolveContext }> => {
+    const key = haloAccessKey(db, deps.secret, user.rowId, deps.now())
+    const filesBase = `${publicOrigin(c)}/addon/${key}`
+    const linked = deps.links.addons()
+    const linkedBases = linked.map(({ link }) => link.url)
+    const dispatch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.startsWith(`${filesBase}/`)) {
+        const env: OwnFilesOnly = { lmsOwnFilesOnly: true }
+        return files.request(url, { signal: init?.signal ?? null }, env)
+      }
+      if (linkedBases.some((base) => url.startsWith(`${base}/`))) return linkedFetch(url)
+      return memberFetch(url, init)
+    }) as typeof fetch
+    const global: Effective[] = []
+    const filesManifest = await dispatch(`${filesBase}/manifest.json`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(parseManifest)
+      .catch(() => null)
+    if (filesManifest) global.push({ id: FILES_ADDON_ID, transportUrl: `${filesBase}/manifest.json`, manifest: filesManifest, position: 0 })
+    for (const { link, manifest } of linked) {
+      const parsed = parseManifest({ version: '0.0.0', ...manifest })
+      if (parsed) global.push({ id: link.publicId, transportUrl: `${link.url}/manifest.json`, manifest: parsed, position: global.length })
+    }
+    const ctx: ResolveContext = {
+      fetch: dispatch,
+      timeoutMs: RESOLVE_TIMEOUT_MS,
+      onFailure: (route, error, durationMs) => deps.log.debug('Halo add-on failed', { route, addon: error.name, code: error.code, durationMs }),
+    }
+    return { global, ctx }
+  }
+
+  const ownRows = (userId: number) => db.select().from(haloAddons).where(eq(haloAddons.userId, userId)).orderBy(asc(haloAddons.position)).all()
+
+  /**
+   * The member's own add-ons plus everyone's, in resolution order. A personal
+   * copy of an add-on for everyone is left out: it would ask the same add-on
+   * twice. `ownAddons=device` asks for everyone's only; any other value is refused.
+   */
+  const resolving = async (c: Context<{ Variables: HaloAuthVariables }>): Promise<{ addons: ResolvableAddon[]; ctx: ResolveContext } | null> => {
+    const ownAddons = c.req.query('ownAddons')
+    if (ownAddons !== undefined && ownAddons !== 'device') return null
+    const user = c.get('haloUser')
+    const { global, ctx } = await everyone(c, user)
+    if (ownAddons === 'device') return { addons: global, ctx }
+    const globalUrls = new Set(global.map((a) => a.transportUrl))
+    const own = ownRows(user.rowId).map(toEntry).filter((a) => !globalUrls.has(a.transportUrl))
+    return { addons: [...global, ...own], ctx }
+  }
+
+  const app = new Hono<{ Variables: HaloAuthVariables }>()
+
+  app.get('/health', (c) => c.json({ ok: true }))
+
+  // How this server signs people in. Halo's server answers this before sign-in; so does this one.
+  app.get('/auth/config', async (c) => {
+    const signIn = await auth.signIn().catch(() => null)
+    if (!signIn) return c.json({ error: 'Signing in to Halo is not set up on this server.' }, 503)
+    return c.json({ mode: 'oidc', issuer: signIn.issuer, clientId: signIn.clientId, scopes: HALO_SCOPES })
+  })
+
+  const authed = new Hono<{ Variables: HaloAuthVariables }>()
+  authed.use('*', auth.middleware())
+
+  authed.get('/auth/me', (c) => {
+    const user = c.get('haloUser')
+    return c.json({ id: user.publicId, username: user.name, isAdmin: false, createdAt: user.createdAt })
+  })
+
+  authed.get('/addons', async (c) => {
+    const user = c.get('haloUser')
+    const { global } = await everyone(c, user)
+    const globalUrls = new Set(global.map((a) => a.transportUrl))
+    return c.json({
+      // Addresses redacted, as Halo's server does for anyone but an administrator.
+      global: global.map((a) => ({ id: a.id, manifest: a.manifest, position: a.position })),
+      user: ownRows(user.rowId).map(toEntry).map((a) => markProvidedGlobally(a, globalUrls)).map(stripHiddenCatalogs),
+    })
+  })
+
+  // The member's whole list, applied as a diff keyed by address: kept entries
+  // keep their id, manifest and addedAt; new addresses have their manifest
+  // fetched (guarded, all or nothing); left-out addresses are removed.
+  authed.put('/addons', async (c) => {
+    const body = addonUrlsSchema.safeParse(await c.req.json().catch(() => null))
+    if (!body.success) return c.json({ error: z.flattenError(body.error) }, 400)
+    const user = c.get('haloUser')
+    const urls = body.data
+    const present = () => new Set(db.select({ u: haloAddons.transportUrl }).from(haloAddons).where(eq(haloAddons.userId, user.rowId)).all().map((r) => r.u))
+    for (let attempt = 0; attempt < ADDON_SAVE_ATTEMPTS; attempt++) {
+      const existing = present()
+      const resolved = await fetchManifests(urls.filter((u) => !existing.has(u)), { fetch: memberFetch, timeoutMs: RESOLVE_TIMEOUT_MS })
+      if ('error' in resolved) return c.json({ error: resolved.error }, 400)
+      const fetched = new Map(resolved.entries.map((e) => [e.transportUrl, e.manifest]))
+      const now = Date.now()
+      try {
+        const rows = db.transaction((tx) => {
+          const kept = new Set(tx.select({ u: haloAddons.transportUrl }).from(haloAddons).where(eq(haloAddons.userId, user.rowId)).all().map((r) => r.u))
+          // A kept address removed by another save meanwhile: start over and fetch it anew.
+          if (urls.some((url) => !fetched.has(url) && !kept.has(url))) throw new AddonListChanged()
+          if (urls.length === 0) tx.delete(haloAddons).where(eq(haloAddons.userId, user.rowId)).run()
+          else tx.delete(haloAddons).where(and(eq(haloAddons.userId, user.rowId), notInArray(haloAddons.transportUrl, urls))).run()
+          urls.forEach((transportUrl, position) => {
+            const manifest = fetched.get(transportUrl)
+            if (manifest) {
+              tx.insert(haloAddons)
+                .values({ userId: user.rowId, id: randomUUID(), transportUrl, manifest: JSON.stringify(manifest), position, addedAt: now })
+                .onConflictDoUpdate({ target: [haloAddons.userId, haloAddons.transportUrl], set: { manifest: JSON.stringify(manifest), position } })
+                .run()
+            } else {
+              tx.update(haloAddons).set({ position }).where(and(eq(haloAddons.userId, user.rowId), eq(haloAddons.transportUrl, transportUrl))).run()
+            }
+          })
+          return tx.select().from(haloAddons).where(eq(haloAddons.userId, user.rowId)).orderBy(asc(haloAddons.position)).all()
+        })
+        const { global } = await everyone(c, user)
+        const globalUrls = new Set(global.map((a) => a.transportUrl))
+        return c.json(rows.map(toEntry).map((a) => markProvidedGlobally(a, globalUrls)).map(stripHiddenCatalogs))
+      } catch (err) {
+        if (!(err instanceof AddonListChanged)) throw err
+      }
+    }
+    return c.json({ error: 'the addon list changed while it was being saved; try again' }, 409)
+  })
+
+  // The add-ons for everyone are managed in the console.
+  authed.put('/addons/global', (c) => c.json({ error: 'forbidden' }, 403))
+  authed.patch('/addons/global/:id', (c) => c.json({ error: 'forbidden' }, 403))
+
+  authed.patch('/addons/:id', async (c) => {
+    const body = addonPatchSchema.safeParse(await c.req.json().catch(() => null))
+    if (!body.success) return c.json({ error: z.flattenError(body.error) }, 400)
+    const result = db
+      .update(haloAddons)
+      .set({ hideCatalogs: body.data.hideCatalogs })
+      .where(and(eq(haloAddons.userId, c.get('haloUser').rowId), eq(haloAddons.id, c.req.param('id'))))
+      .run()
+    if (result.changes === 0) return c.json({ error: 'addon not found' }, 404)
+    return c.json({ ok: true })
+  })
+
+  const libraryOf = (userId: number) => db.select().from(haloLibrary).where(eq(haloLibrary.userId, userId)).all().map(rowToLibraryItem)
+
+  // Tombstones included, so every device hears of a removal.
+  authed.get('/library', (c) => c.json(libraryOf(c.get('haloUser').rowId)))
+
+  authed.put('/library', async (c) => {
+    const body = librarySchema.safeParse(await c.req.json().catch(() => null))
+    if (!body.success) return c.json({ error: z.flattenError(body.error) }, 400)
+    const userId = c.get('haloUser').rowId
+    const latest = latestAcceptedTimestamp()
+    db.transaction((tx) => {
+      for (const item of body.data) {
+        tx.insert(haloLibrary)
+          .values({
+            userId,
+            id: item.id,
+            type: item.type,
+            name: item.name,
+            poster: item.poster ?? null,
+            addedAt: item.addedAt,
+            removedAt: item.removedAt ?? null,
+            updatedAt: Math.min(item.updatedAt, latest),
+          })
+          .onConflictDoUpdate({
+            target: [haloLibrary.userId, haloLibrary.id],
+            set: {
+              name: sql`excluded.name`,
+              poster: sql`excluded.poster`,
+              addedAt: sql`excluded.added_at`,
+              removedAt: sql`excluded.removed_at`,
+              updatedAt: sql`excluded.updated_at`,
+            },
+            // Strictly newer wins; a tie keeps what is stored.
+            setWhere: sql`excluded.updated_at > ${haloLibrary.updatedAt}`,
+          })
+          .run()
+      }
+    })
+    return c.json(libraryOf(userId))
+  })
+
+  /** The watch history without removal tombstones, which no app is ever sent. */
+  const liveWatchStates = (userId: number) =>
+    db
+      .select()
+      .from(haloWatchStates)
+      .where(and(eq(haloWatchStates.userId, userId), isNull(haloWatchStates.removedAt)))
+      .all()
+      .map(rowToWatchState)
+
+  authed.get('/watch-state', (c) => c.json(liveWatchStates(c.get('haloUser').rowId)))
+
+  authed.put('/watch-state', async (c) => {
+    const body = watchStatesSchema.safeParse(await c.req.json().catch(() => null))
+    if (!body.success) return c.json({ error: z.flattenError(body.error) }, 400)
+    const userId = c.get('haloUser').rowId
+    const latest = latestAcceptedTimestamp()
+    db.transaction((tx) => {
+      for (const state of body.data) {
+        tx.insert(haloWatchStates)
+          .values({
+            userId,
+            videoId: state.videoId,
+            itemId: state.itemId,
+            positionSec: state.positionSec,
+            durationSec: state.durationSec,
+            watched: state.watched,
+            name: state.name ?? null,
+            poster: state.poster ?? null,
+            removedAt: state.removedAt ?? null,
+            updatedAt: Math.min(state.updatedAt, latest),
+          })
+          .onConflictDoUpdate({
+            target: [haloWatchStates.userId, haloWatchStates.videoId],
+            set: {
+              itemId: sql`excluded.item_id`,
+              positionSec: sql`excluded.position_sec`,
+              durationSec: sql`excluded.duration_sec`,
+              watched: sql`excluded.watched`,
+              name: sql`excluded.name`,
+              poster: sql`excluded.poster`,
+              // A newer play over a removal clears it, bringing the video back.
+              removedAt: sql`excluded.removed_at`,
+              updatedAt: sql`excluded.updated_at`,
+            },
+            setWhere: sql`excluded.updated_at > ${haloWatchStates.updatedAt}`,
+          })
+          .run()
+      }
+    })
+    return c.json(liveWatchStates(userId))
+  })
+
+  const settingsOf = (userId: number) => {
+    const row = db.select().from(haloSettings).where(eq(haloSettings.userId, userId)).get()
+    return row ? { value: JSON.parse(row.value) as Record<string, unknown>, updatedAt: row.updatedAt } : { value: {}, updatedAt: 0 }
+  }
+
+  authed.get('/settings', (c) => c.json(settingsOf(c.get('haloUser').rowId)))
+
+  authed.put('/settings', async (c) => {
+    const body = settingsSchema.safeParse(await c.req.json().catch(() => null))
+    if (!body.success) return c.json({ error: z.flattenError(body.error) }, 400)
+    const userId = c.get('haloUser').rowId
+    db.insert(haloSettings)
+      .values({ userId, value: JSON.stringify(body.data.value), updatedAt: Math.min(body.data.updatedAt, latestAcceptedTimestamp()) })
+      .onConflictDoUpdate({
+        target: haloSettings.userId,
+        set: { value: sql`excluded.value`, updatedAt: sql`excluded.updated_at` },
+        setWhere: sql`excluded.updated_at > ${haloSettings.updatedAt}`,
+      })
+      .run()
+    return c.json(settingsOf(userId))
+  })
+
+  authed.get('/addon-proxy', async (c) => {
+    const target = c.req.query('url')
+    if (!target) return c.json({ error: 'url query param required' }, 400)
+    try {
+      return await memberFetch(target)
+    } catch (err) {
+      if (err instanceof ProxyTargetError) return c.json({ error: err.message }, 400)
+      return c.json({ error: 'upstream fetch failed' }, 502)
+    }
+  })
+
+  authed.get('/catalog', async (c) => {
+    const addon = c.req.query('addon')
+    const type = c.req.query('type')
+    const id = c.req.query('id')
+    if (!addon || !type || !id) return c.json({ error: 'addon, type and id are required' }, 400)
+    const extra: Record<string, string> = {}
+    for (const [key, value] of Object.entries(c.req.query())) {
+      if (key === 'addon' || key === 'type' || key === 'id') continue
+      extra[key] = value
+    }
+    const extraProblem = catalogExtraProblem(extra)
+    if (extraProblem) return c.json({ error: extraProblem }, 400)
+    // Looked up across every installed add-on, personal copies of everyone's included.
+    const user = c.get('haloUser')
+    const { global, ctx } = await everyone(c, user)
+    const entry = [...global, ...ownRows(user.rowId).map(toEntry)].find((a) => a.id === addon)
+    if (!entry) return c.json({ error: 'addon not installed' }, 403)
+    try {
+      return c.json(await fetchCatalog(entry, type, id, extra, ctx))
+    } catch {
+      return c.json({ error: 'catalog fetch failed' }, 502)
+    }
+  })
+
+  authed.get('/meta', async (c) => {
+    const type = c.req.query('type')
+    const id = c.req.query('id')
+    if (!type || !id) return c.json({ error: 'type and id are required' }, 400)
+    const r = await resolving(c)
+    if (!r) return c.json({ error: OWN_ADDONS_PROBLEM }, 400)
+    const res = await resolveMetaWithCast(r.addons, type, id, r.ctx)
+    if (!res) return c.json({ error: 'no metadata found' }, 404)
+    return c.json(res)
+  })
+
+  authed.get('/next-episode', async (c) => {
+    const type = c.req.query('type')
+    const metaId = c.req.query('metaId')
+    const videoId = c.req.query('videoId')
+    if (!type || !metaId || !videoId) return c.json({ error: 'type, metaId and videoId are required' }, 400)
+    const addonId = c.req.query('addon')
+    const bingeGroup = c.req.query('bingeGroup')
+    if (bingeGroup !== undefined && bingeGroup.length > MAX_BINGE_GROUP_LENGTH) return c.json({ error: 'bingeGroup too long' }, 400)
+    const r = await resolving(c)
+    if (!r) return c.json({ error: OWN_ADDONS_PROBLEM }, 400)
+    const result = await resolveNextEpisode(r.addons, { type, metaId, videoId, ...(addonId !== undefined && { addonId }), ...(bingeGroup !== undefined && { bingeGroup }) }, r.ctx)
+    if (!result) return c.json({ error: 'no metadata found' }, 404)
+    return c.json(result)
+  })
+
+  authed.get('/streams', async (c) => {
+    const type = c.req.query('type')
+    const videoId = c.req.query('videoId')
+    if (!type || !videoId) return c.json({ error: 'type and videoId are required' }, 400)
+    const ranking = streamRankingQuerySchema.safeParse({
+      lineMbps: c.req.query('lineMbps'),
+      screenHeight: c.req.query('screenHeight'),
+      runtimeSeconds: c.req.query('runtimeSeconds'),
+    })
+    if (!ranking.success) return c.json({ error: 'invalid ranking parameters' }, 400)
+    const r = await resolving(c)
+    if (!r) return c.json({ error: OWN_ADDONS_PROBLEM }, 400)
+    const result = await resolveStreams(r.addons, type, videoId, r.ctx)
+    const { lineMbps, runtimeSeconds } = ranking.data
+    return c.json(rankStreamResults(result, { lineMbps, runtimeSeconds }))
+  })
+
+  authed.get('/subtitles', async (c) => {
+    const type = c.req.query('type')
+    const videoId = c.req.query('videoId')
+    if (!type || !videoId) return c.json({ error: 'type and videoId are required' }, 400)
+    const rawSize = c.req.query('videoSize')
+    const videoHash = c.req.query('videoHash')
+    const filename = c.req.query('filename')
+    const query = {
+      ...(videoHash !== undefined && { videoHash }),
+      ...(rawSize !== undefined && { videoSize: Number(rawSize) }),
+      ...(filename !== undefined && { filename }),
+    }
+    const problem = subtitleQueryProblem(query)
+    if (problem) return c.json({ error: problem }, 400)
+    const r = await resolving(c)
+    if (!r) return c.json({ error: OWN_ADDONS_PROBLEM }, 400)
+    return c.json(await resolveSubtitles(r.addons, type, videoId, query, r.ctx))
+  })
+
+  authed.get('/capabilities', (c) =>
+    c.json({ people: false, lookup: false, magnets: { enabled: false, cachedOnly: true }, ownAddonsOnDevice: true }),
+  )
+
+  const notAvailable = (c: Context) => c.json({ error: 'not_available' }, 404)
+  authed.get('/people/search', notAvailable)
+  authed.get('/people/:tmdbId', notAvailable)
+  authed.get('/lookup', notAvailable)
+
+  app.route('/', authed)
+  app.notFound((c) => c.json({ error: 'not found' }, 404))
+  return app
+}
+
+/**
+ * A synced row's time may not be later than this server's clock: a device
+ * whose clock runs fast would otherwise win every conflict. Past times are
+ * kept, so a report queued offline loses to what happened since.
+ */
+function latestAcceptedTimestamp(): number {
+  return Date.now()
+}
+
+function toEntry(r: typeof haloAddons.$inferSelect): Effective {
+  return {
+    id: r.id,
+    transportUrl: r.transportUrl,
+    manifest: JSON.parse(r.manifest) as Manifest,
+    position: r.position,
+    ...(r.hideCatalogs ? { hideCatalogs: true } : {}),
+  }
+}
+
+/** Hidden catalogues are left out on the wire; the flag still ships so the app can offer to show them again. */
+function stripHiddenCatalogs<T extends AddonEntry>(a: T): T {
+  return a.hideCatalogs ? { ...a, manifest: { ...a.manifest, catalogs: [] } } : a
+}
+
+/** A member's own entry whose address is also an add-on for everyone. The address decides, not the manifest id. */
+function markProvidedGlobally(a: Effective, globalUrls: ReadonlySet<string>): Effective {
+  return globalUrls.has(a.transportUrl) ? { ...a, providedGlobally: true } : a
+}
+
+function rowToLibraryItem(r: typeof haloLibrary.$inferSelect): LibraryItem {
+  return {
+    id: r.id,
+    type: r.type,
+    name: r.name,
+    ...(r.poster !== null && { poster: r.poster }),
+    addedAt: r.addedAt,
+    ...(r.removedAt !== null && { removedAt: r.removedAt }),
+    updatedAt: r.updatedAt,
+  }
+}
+
+function rowToWatchState(r: typeof haloWatchStates.$inferSelect): WatchState {
+  return {
+    videoId: r.videoId,
+    itemId: r.itemId,
+    positionSec: r.positionSec,
+    durationSec: r.durationSec,
+    watched: r.watched,
+    ...(r.name !== null && { name: r.name }),
+    ...(r.poster !== null && { poster: r.poster }),
+    updatedAt: r.updatedAt,
+  }
+}
+

@@ -73,6 +73,16 @@ function parseExtra(extra: string | undefined): Record<string, string> {
   return out
 }
 
+/**
+ * Set by the Halo account routes (halo/routes.ts) when they ask this add-on in process: the server's
+ * own files only, because the linked add-ons are listed to Halo beside it. A request over the network
+ * never carries it.
+ */
+export interface OwnFilesOnly {
+  lmsOwnFilesOnly?: boolean
+}
+const ownFilesOnly = (c: Context) => (c.env as OwnFilesOnly | undefined)?.lmsOwnFilesOnly === true
+
 export function addonRoutes(deps: AppDeps) {
   const { db } = deps
   const app = new Hono()
@@ -123,7 +133,7 @@ export function addonRoutes(deps: AppDeps) {
     })
     // Linked add-ons are passed on whole: their catalogues after ours, and their
     // types and id prefixes added to ours, so apps ask this server for their titles.
-    const linked = deps.links.addons()
+    const linked = ownFilesOnly(c) ? [] : deps.links.addons()
     for (const { link, manifest } of linked) {
       for (const cat of manifest.catalogs) catalogs.push({ ...cat, id: `ln-${link.publicId}-${cat.id}` } as (typeof catalogs)[number])
     }
@@ -135,7 +145,8 @@ export function addonRoutes(deps: AppDeps) {
     const resource = (name: string) => {
       const ownTypes = name === 'meta' || name === 'stream' || name === 'subtitles' ? ['movie', 'series'] : []
       const rTypes = new Set<string>(ownTypes)
-      const prefixes = new Set<string>(['lms:', 'tt'])
+      // Asked for its own files only, it describes only titles no catalogue knows; the rest are the linked add-ons'.
+      const prefixes = new Set<string>(name === 'meta' && ownFilesOnly(c) ? ['lms:'] : ['lms:', 'tt'])
       let anyId = false
       for (const { manifest } of linked) {
         for (const r of manifest.resources) {
@@ -173,7 +184,7 @@ export function addonRoutes(deps: AppDeps) {
     const a = auth(c)
     if (!a) return unauthorized(c)
     const linkedCat = /^ln-([0-9A-Za-z]{16})-(.{1,256})$/.exec(catId)
-    if (linkedCat) {
+    if (linkedCat && !ownFilesOnly(c)) {
       const extra = parseExtra(extraRaw)
       const problem = catalogExtraProblem(extra)
       if (problem) return c.json({ err: problem }, 400)
@@ -213,7 +224,7 @@ export function addonRoutes(deps: AppDeps) {
     if (!/^[A-Za-z0-9_.-]{1,32}$/.test(type) || rawId.length > 256) return c.json({ meta: null }, 404)
     // Titles of this server's own are described here; any other id as the linked add-ons
     // describe it, in their order, and only when none does, from this server's copy.
-    if (!rawId.startsWith('lms:')) {
+    if (!rawId.startsWith('lms:') && !ownFilesOnly(c)) {
       const linked = await deps.links.addonMeta(type, rawId)
       if (linked) return c.json(linked)
     }
@@ -341,7 +352,7 @@ export function addonRoutes(deps: AppDeps) {
     })
     // Linked add-ons come after the owner's own files; their addresses are passed through as given.
     // `lms:` ids are this server's own; no other service could know them.
-    const linked = rawId.startsWith('lms:') ? [] : await deps.links.addonStreams(type, rawId)
+    const linked = rawId.startsWith('lms:') || ownFilesOnly(c) ? [] : await deps.links.addonStreams(type, rawId)
     return c.json({ streams: [...streams, ...linked] })
   })
 
@@ -352,7 +363,7 @@ export function addonRoutes(deps: AppDeps) {
     const rawId = (c.req.param('id') ?? '').replace(/\.json$/, '')
     const files = filesFor(a.libIds, type, rawId)
     const own = subtitleList(publicOrigin(c), a.key.publicId, files.map((f) => f.id))
-    const linked = rawId.startsWith('lms:') ? [] : await deps.links.addonSubtitles(type, rawId, c.req.param('extra'))
+    const linked = rawId.startsWith('lms:') || ownFilesOnly(c) ? [] : await deps.links.addonSubtitles(type, rawId, c.req.param('extra'))
     return c.json({ subtitles: [...own, ...linked] })
   }
   /**

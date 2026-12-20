@@ -22,8 +22,10 @@
     "better-sqlite3": "^12.11.1",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.27",
+    "jose": "^6.3.1",
     "music-metadata": "^13.6.2",
     "openid-client": "^6.9.1",
+    "undici": "^7.30.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {
