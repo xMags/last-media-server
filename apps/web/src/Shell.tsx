@@ -21,6 +21,9 @@ const PAGES = {
   '/settings': SettingsPage,
 } as const
 
+/** Pages of forms and text sit in a centred column; table pages keep the full width. */
+const NARROW = new Set<string>(['/connect', '/settings'])
+
 export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const path = usePath()
   const Page = PAGES[path as keyof typeof PAGES] ?? OverviewPage
@@ -74,7 +77,7 @@ export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
             </div>
           </div>
         </nav>
-        <main className="page">
+        <main className={NARROW.has(path) ? 'page narrow' : 'page'}>
           <Page />
         </main>
       </div>

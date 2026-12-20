@@ -74,7 +74,7 @@ function FixDialog({ item, onClose, onSaved }: { item: AttentionItem; onClose: (
           <div className="picker"><div className="picker-list" style={{ maxHeight: 260 }}>
             {results.map((r) => (
               <button key={r.imdbId} type="button" className="picker-item" aria-pressed={picked === r.imdbId} onClick={() => setPicked(r.imdbId)} style={picked === r.imdbId ? { background: 'var(--accent-tint)', color: 'var(--text-1)' } : undefined}>
-                {r.poster ? <img src={r.poster} alt="" width={28} height={42} style={{ objectFit: 'cover', borderRadius: 3, flex: 'none' }} referrerPolicy="no-referrer" /> : <span style={{ width: 28, height: 42, borderRadius: 3, background: '#1c2130', flex: 'none' }} />}
+                {r.poster ? <img src={r.poster} alt="" width={28} height={42} style={{ objectFit: 'cover', borderRadius: 3, flex: 'none' }} referrerPolicy="no-referrer" /> : <span style={{ width: 28, height: 42, borderRadius: 3, background: 'var(--track)', flex: 'none' }} />}
                 <span style={{ flex: 1 }}>{r.name}{r.year ? ` (${r.year})` : ''}</span>
                 <span className="mono muted" style={{ fontSize: 12 }}>{r.imdbId}</span>
               </button>
