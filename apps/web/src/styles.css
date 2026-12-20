@@ -130,7 +130,7 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .nav a[aria-current='page'] { background: var(--accent-tint); color: var(--text-1); }
 .nav a[aria-current='page'] svg { color: var(--accent-text); }
 .nav-foot { margin-top: auto; border-top: 1px solid var(--nav-rule); padding: 14px 8px 2px; display: flex; flex-direction: column; gap: 10px; }
-.avatar { width: 28px; height: 28px; border-radius: 999px; background: var(--track); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; }
+.avatar { width: 30px; height: 30px; flex: none; border-radius: 999px; background: var(--accent-tint); border: 1px solid var(--accent-stroke); color: var(--accent-text); display: inline-flex; align-items: center; justify-content: center; }
 .dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ok); }
 .dot.off { background: var(--danger); }
 .page { flex: 1; min-width: 0; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 20px; }

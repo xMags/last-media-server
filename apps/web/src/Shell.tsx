@@ -64,7 +64,7 @@ export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           {nav('/settings', 'Settings', <I.Sliders />)}
           <div className="nav-foot">
             <div className="row" style={{ gap: 10, flexWrap: 'nowrap' }}>
-              <span className="avatar">{me.name.slice(0, 1).toUpperCase()}</span>
+              <span className="avatar"><I.User size={16} /></span>
               <span style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
                 <span style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>{me.name}</span>
                 <span style={{ fontSize: 12, color: 'var(--text-5)' }}>Owner</span>
