@@ -2,7 +2,7 @@ import { type FormEvent, useState } from 'react'
 import { type Library, api, errorText } from '../api'
 import { KIND_LABEL, formatBytes, formatCount, formatWhen } from '../format'
 import * as I from '../icons'
-import { Confirm, Dialog, Field, FolderPicker, useData } from '../ui'
+import { Confirm, Dialog, FolderPicker, type PickedFolder, useData } from '../ui'
 import { ScanBar } from './Overview'
 
 function ScanState({ lib }: { lib: Library }) {
@@ -22,14 +22,23 @@ function ScanState({ lib }: { lib: Library }) {
 
 function LibraryDialog({ lib, onClose, onSaved }: { lib?: Library; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState(lib?.name ?? '')
+  const [nameTouched, setNameTouched] = useState(!!lib)
   const [kind, setKind] = useState<Library['kind']>(lib?.kind ?? 'movies')
   const [folders, setFolders] = useState<string[]>(lib?.folders ?? [])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
+  /** The first folder ticked names a new library and suggests its type, until the owner changes them. */
+  const suggest = (picked: PickedFolder) => {
+    if (lib) return
+    if (!nameTouched) setName(picked.name.length <= 3 ? picked.name.toUpperCase() : picked.name.replace(/(^|[\s_-])\p{Ll}/gu, (m) => m.toUpperCase()).replace(/[_]+/g, ' '))
+    const c = picked.counts
+    setKind(c.audio > c.videos ? 'music' : c.episodes >= Math.max(2, c.videos * 0.3) ? 'shows' : 'movies')
+  }
+
   const submit = async (e?: FormEvent) => {
     e?.preventDefault()
-    if (!folders.length) return setError('Add at least one folder.')
+    if (!folders.length) return setError('Tick at least one folder.')
     setBusy(true)
     try {
       if (lib) await api(`/libraries/${lib.id}`, { method: 'PATCH', body: { name, folders } })
@@ -49,26 +58,29 @@ function LibraryDialog({ lib, onClose, onSaved }: { lib?: Library; onClose: () =
       wide
       footer={<>
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
-        <button type="button" className="btn primary" disabled={busy || !name.trim()} onClick={() => submit()}>{lib ? 'Save' : 'Add and scan'}</button>
+        <button type="button" className="btn primary" disabled={busy || !name.trim() || !folders.length} onClick={() => submit()}>{lib ? 'Save' : 'Add and scan'}</button>
       </>}
     >
-      <form className="form" onSubmit={submit}>
-        <Field label="Name">
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={64} placeholder="Films" required />
-        </Field>
-        {!lib && (
-          <div className="field">
-            <span>Type</span>
-            <div className="segmented" role="group" aria-label="Library type">
-              {(['movies', 'shows', 'music'] as const).map((k) => (
-                <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)}>{KIND_LABEL[k]}</button>
-              ))}
-            </div>
-          </div>
-        )}
+      <form className="form" style={{ gap: 18 }} onSubmit={submit}>
         <div className="field">
           <span>Folders</span>
-          <FolderPicker value={folders} onChange={setFolders} />
+          <FolderPicker value={folders} onChange={setFolders} self={lib?.id} onFirstPick={suggest} />
+        </div>
+        <div className="lib-meta">
+          <label className="field">
+            <span>Name</span>
+            <input className="input" value={name} onChange={(e) => { setName(e.target.value); setNameTouched(true) }} maxLength={64} placeholder="Name this library" required />
+          </label>
+          {!lib && (
+            <div className="field">
+              <span>Type</span>
+              <div className="segmented" role="group" aria-label="Library type">
+                {(['movies', 'shows', 'music'] as const).map((k) => (
+                  <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)}>{KIND_LABEL[k]}</button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
         {error && <div className="notice error" role="alert">{error}</div>}
       </form>

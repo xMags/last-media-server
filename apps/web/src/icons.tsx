@@ -29,6 +29,7 @@ export const Up = (p: P) => <Icon {...p}><path d="m18 15-6-6-6 6" /></Icon>
 export const Blocks = (p: P) => <Icon {...p}><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><path d="M17.5 3v7M14 6.5h7" /></Icon>
 export const Music = (p: P) => <Icon {...p}><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></Icon>
 export const Grip = (p: P) => <Icon {...p}><circle cx="9" cy="6" r="1" /><circle cx="15" cy="6" r="1" /><circle cx="9" cy="12" r="1" /><circle cx="15" cy="12" r="1" /><circle cx="9" cy="18" r="1" /><circle cx="15" cy="18" r="1" /></Icon>
+export const Next = (p: P) => <Icon {...p}><path d="m9 18 6-6-6-6" /></Icon>
 export const Back = (p: P) => <Icon {...p}><path d="m15 18-6-6 6-6" /></Icon>
 export const External = (p: P) => <Icon {...p}><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></Icon>
 export const Search = (p: P) => <Icon {...p}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></Icon>

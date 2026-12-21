@@ -177,4 +177,15 @@ export interface OutsideView {
 
 export type OutsideCheckResult = { ok: true; origin: string } | { ok: false; origin: string | null; reason: string; message: string }
 
-export interface Browse { root: string; path: string; parent: string | null; folders: Array<{ name: string; path: string }> }
+/** What a folder holds, as the picker counts it. Counts are a lower bound when `complete` is false. */
+export interface FolderCounts { videos: number; audio: number; episodes: number; bytes: number; complete: boolean }
+export interface FolderOwner { id: string; name: string }
+export interface BrowseFolder extends FolderCounts { name: string; path: string; hasFolders: boolean; library: FolderOwner | null; holds: string[] }
+export interface Browse {
+  root: string
+  path: string
+  parent: string | null
+  crumbs: Array<{ name: string; path: string }>
+  here: FolderCounts & { library: FolderOwner | null; holds: string[] }
+  folders: BrowseFolder[]
+}
