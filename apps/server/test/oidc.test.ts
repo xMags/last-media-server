@@ -1,6 +1,6 @@
 import * as client from 'openid-client'
 import { describe, expect, it } from 'vitest'
-import { HALO_APP_REDIRECT_URI, HALO_APP_SIGNED_OUT_URI, HALO_REDIRECT_URI } from '../src/oidc/service.js'
+import { HALO_APP_REDIRECT_URI, HALO_APP_SIGNED_OUT_URI, HALO_REDIRECT_URI, LMP_CLIENT_ID } from '../src/oidc/service.js'
 import { makeServer, sessionCookie } from './helpers.js'
 
 /** A browser: keeps cookies per server and follows nothing by itself. */
@@ -361,5 +361,104 @@ describe('signing in on phones and TVs', () => {
     })
     expect(res.status).toBe(429)
     expect(res.headers.get('retry-after')).toBeTruthy()
+  })
+})
+
+describe('signing in to Last Music Player with this server', () => {
+  /** The Player's return address: the port is one the system picked. */
+  const PLAYER_RETURN = 'http://127.0.0.1:53817/callback'
+
+  async function playerSetup() {
+    const ctx = await setup()
+    const player = await client.discovery(new URL(`${ctx.origin}/oidc`), LMP_CLIENT_ID, undefined, client.None(), { execute: [client.allowInsecureRequests] })
+    return { ...ctx, player }
+  }
+
+  /** What the Player does: a browser sign-in with PKCE, then the code for a sign-in token. */
+  async function playerSignIn(ctx: Awaited<ReturnType<typeof playerSetup>>, name = 'Dev', password = 'correct horse', scope = 'openid') {
+    const b = browser()
+    const verifier = client.randomPKCECodeVerifier()
+    const state = client.randomState()
+    const url = client.buildAuthorizationUrl(ctx.player, {
+      redirect_uri: PLAYER_RETURN,
+      scope,
+      code_challenge: await client.calculatePKCECodeChallenge(verifier),
+      code_challenge_method: 'S256',
+      state,
+    })
+    const page = absolute(ctx.origin, (await b.go(url.href)).headers.get('location'))
+    const form = await b.go(page)
+    expect(await form.text()).toContain('Last Music Player')
+    const back = await followToHalo(ctx.origin, b, await b.go(`${page}/login`, { form: { name, password } }), PLAYER_RETURN)
+    return client.authorizationCodeGrant(ctx.player, back, { pkceCodeVerifier: verifier, expectedState: state })
+  }
+
+  const takeKey = (origin: string, token: string) => fetch(`${origin}/v1/sign-in/key`, { method: 'POST', headers: { authorization: `Bearer ${token}` } })
+  const search = (origin: string, key: string) => fetch(`${origin}/v1/search?q=x`, { headers: { authorization: `Bearer ${key}` } })
+  const keysOf = async (ctx: Awaited<ReturnType<typeof playerSetup>>) =>
+    (await (await ctx.s.request('/api/keys', { cookie: ctx.owner })).json()) as Array<{ label: string; app: string }>
+
+  it('trades one sign-in for a key of its own, once', async () => {
+    const ctx = await playerSetup()
+    // It may ask for more, but it gets no refresh token: the sign-in token is spent at once.
+    const tokens = await playerSignIn(ctx, 'dev', 'correct horse', 'openid offline_access')
+    expect(tokens.refresh_token).toBeUndefined()
+
+    const res = await takeKey(ctx.origin, tokens.access_token)
+    expect(res.status).toBe(201)
+    const { key, name } = (await res.json()) as { key: string; name: string }
+    expect(key).toMatch(/^lms_[0-9A-Za-z]{32}$/)
+    expect(name).toBe('Dev')
+    expect((await search(ctx.origin, key)).status).toBe(200)
+    expect(await keysOf(ctx)).toEqual([expect.objectContaining({ label: 'Last Music Player sign-in', app: 'lmp' })])
+
+    // Spent: the same token gets nothing more, and it never worked as Halo's.
+    expect((await takeKey(ctx.origin, tokens.access_token)).status).toBe(401)
+    expect((await me(ctx.origin, tokens.access_token)).status).toBe(401)
+    // Halo's sign-in can't be traded for a Player key.
+    const halo = await signIn(ctx, 'Dev', 'correct horse')
+    expect((await takeKey(ctx.origin, halo.tokens.access_token)).status).toBe(401)
+    expect((await takeKey(ctx.origin, 'not a token')).status).toBe(401)
+  })
+
+  it('makes one key when the same token is sent twice at once', async () => {
+    const ctx = await playerSetup()
+    const tokens = await playerSignIn(ctx)
+    const answers = await Promise.all([takeKey(ctx.origin, tokens.access_token), takeKey(ctx.origin, tokens.access_token)])
+    expect(answers.map((r) => r.status).sort()).toEqual([201, 401])
+    expect(await keysOf(ctx)).toHaveLength(1)
+  })
+
+  it('deletes its own key on sign-out, but never a key made in the console', async () => {
+    const ctx = await playerSetup()
+    const first = (await (await takeKey(ctx.origin, (await playerSignIn(ctx)).access_token)).json()) as { key: string }
+    const second = (await (await takeKey(ctx.origin, (await playerSignIn(ctx)).access_token)).json()) as { key: string }
+    const signOut = (key: string) => fetch(`${ctx.origin}/v1/sign-in/key`, { method: 'DELETE', headers: { authorization: `Bearer ${key}` } })
+
+    expect((await signOut(first.key)).status).toBe(204)
+    expect((await search(ctx.origin, first.key)).status).toBe(401)
+    // The other PC stays signed in.
+    expect((await search(ctx.origin, second.key)).status).toBe(200)
+    expect((await signOut(first.key)).status).toBe(401)
+
+    const [owner] = (await (await ctx.s.request('/api/users', { cookie: ctx.owner })).json()) as Array<{ id: string }>
+    const made = (await (await ctx.s.request('/api/keys', { body: { userId: owner!.id, label: 'Kitchen PC', app: 'lmp' }, cookie: ctx.owner })).json()) as { key: string }
+    expect((await signOut(made.key)).status).toBe(403)
+    expect((await search(ctx.origin, made.key)).status).toBe(200)
+  })
+
+  it('ends Player sign-ins when the password changes, and keeps keys made in the console', async () => {
+    const ctx = await playerSetup()
+    const signedIn = (await (await takeKey(ctx.origin, (await playerSignIn(ctx)).access_token)).json()) as { key: string }
+    // A sign-in finished in the browser but not yet traded for a key.
+    const pending = await playerSignIn(ctx)
+    const [owner] = (await (await ctx.s.request('/api/users', { cookie: ctx.owner })).json()) as Array<{ id: string }>
+    const made = (await (await ctx.s.request('/api/keys', { body: { userId: owner!.id, label: 'Kitchen PC', app: 'lmp' }, cookie: ctx.owner })).json()) as { key: string }
+
+    const changed = await ctx.s.request('/api/auth/password', { cookie: ctx.owner, body: { current: 'correct horse', next: 'battery staple' } })
+    expect(changed.status).toBe(204)
+    expect((await search(ctx.origin, signedIn.key)).status).toBe(401)
+    expect((await takeKey(ctx.origin, pending.access_token)).status).toBe(401)
+    expect((await search(ctx.origin, made.key)).status).toBe(200)
   })
 })

@@ -9,6 +9,7 @@ import type { AppDeps, AppEnv } from '../context.js'
 import type { Db } from '../db/client.js'
 import { invites, sessions, users } from '../db/schema.js'
 import { ApiError } from '../http/errors.js'
+import { endPlayerSignIns } from '../lmp/signInKey.js'
 import { readJson } from '../http/validate.js'
 import { setSessionCookie } from './middleware.js'
 
@@ -69,6 +70,7 @@ export function inviteRoutes(deps: AppDeps) {
     })
     if (!user) throw invalid()
     deps.oidc.store.revokeAccount(user.publicId)
+    endPlayerSignIns(db, user.id)
     setSessionCookie(c, createSession(db, user.id, c.req.header('user-agent'), now))
     return c.json({ name: user.name, role: user.role })
   })

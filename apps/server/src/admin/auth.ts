@@ -6,6 +6,7 @@ import { PASSWORD_MAX, PASSWORD_MIN, hashPassword, verifyPassword } from '../aut
 import { SESSION_COOKIE, createSession, deleteOtherSessions, deleteSession } from '../auth/sessions.js'
 import { type AppDeps, type AppEnv, clientIp } from '../context.js'
 import { users } from '../db/schema.js'
+import { endPlayerSignIns } from '../lmp/signInKey.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
 import { requireSession, setSessionCookie } from './middleware.js'
@@ -66,6 +67,7 @@ export function authRoutes(deps: AppDeps) {
     if (changed.changes === 0) throw new ApiError(409, 'password_changed', 'Your password was just changed somewhere else. Sign in again and retry.')
     deleteOtherSessions(deps.db, user.id, c.get('sessionId'))
     deps.oidc.store.revokeAccount(user.publicId)
+    endPlayerSignIns(deps.db, user.id)
     return c.body(null, 204)
   })
 

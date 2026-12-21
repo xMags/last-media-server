@@ -20,6 +20,7 @@ import { setupRoutes } from './admin/setup.js'
 import { meRoutes } from './admin/me.js'
 import { inviteRoutes } from './admin/invites.js'
 import { haloRoutes } from './halo/routes.js'
+import { playerSignInRoutes } from './lmp/signInKey.js'
 import { userRoutes } from './admin/users.js'
 import type { AppDeps, AppEnv } from './context.js'
 import { OIDC_PATH } from './oidc/service.js'
@@ -76,6 +77,7 @@ export function createApp(deps: AppDeps) {
   app.route('/api', api)
   app.route('/media', mediaRoutes(deps))
   app.route('/addon', addonRoutes(deps))
+  app.route('/v1/sign-in', playerSignInRoutes(deps))
   app.route('/v1', providerRoutes(deps))
   // Bodies are capped before anything reads them: Subsonic form posts are small, Halo's
   // library and watch history syncs larger.

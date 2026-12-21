@@ -27,7 +27,7 @@ import { PAGE_HEADERS, confirmPage, deviceCodePage, deviceConfirmPage, messagePa
  */
 
 export const OIDC_PATH = '/oidc'
-/** The one app that signs in here. */
+/** Halo, which signs in here and keeps itself signed in. */
 export const HALO_CLIENT_ID = 'halo'
 /** The loopback address the Halo desktop app listens on for the answer. */
 export const HALO_REDIRECT_URI = 'http://127.0.0.1:17871/callback'
@@ -37,6 +37,25 @@ export const HALO_APP_REDIRECT_URI = 'halo://oauth/callback'
 export const HALO_APP_SIGNED_OUT_URI = 'halo://oauth/logout'
 /** Scopes Halo asks for. */
 export const HALO_SCOPES = ['openid', 'profile', 'offline_access']
+/** Last Music Player, which signs in only to get its own access key (see src/lmp/signInKey.ts). */
+export const LMP_CLIENT_ID = 'last-music-player'
+/**
+ * Where the Player listens for the answer. It takes a port the system picks; the sign-in
+ * library ignores the port of a desktop app's loopback address, so these cover every port.
+ */
+export const LMP_REDIRECT_URIS = ['http://127.0.0.1/callback', 'http://[::1]/callback']
+/** The Player needs no profile and no refresh token: its sign-in token is spent at once on a key. */
+export const LMP_SCOPES = ['openid']
+
+/** The scopes each app may be granted. */
+const CLIENT_SCOPES: Record<string, string[]> = { [HALO_CLIENT_ID]: HALO_SCOPES, [LMP_CLIENT_ID]: LMP_SCOPES }
+
+/** The app's name on the sign-in pages. */
+function appNameFor(clientId: unknown): string {
+  if (clientId === HALO_CLIENT_ID) return 'Halo'
+  if (clientId === LMP_CLIENT_ID) return 'Last Music Player'
+  return 'An app'
+}
 
 const KEY_FILE = 'oidc-signing-key.json'
 /** Addresses kept at once. A made-up Host header can only push out an older instance, never grow memory. */
@@ -167,12 +186,21 @@ export class SignInService {
 
   /** Looks up an access token Halo sent: issued here, to Halo, still valid, for a person who still exists. */
   async findAccessToken(token: string): Promise<typeof users.$inferSelect | null> {
+    return (await this.findClientToken(token, HALO_CLIENT_ID))?.user ?? null
+  }
+
+  /**
+   * An access token issued here to `clientId`, still valid, for a person who still exists,
+   * with the id it is stored under (so a caller can spend it once).
+   */
+  async findClientToken(token: string, clientId: string): Promise<{ user: typeof users.$inferSelect; tokenId: string } | null> {
     if (token.length > 512) return null
     // Any instance will do: tokens live in the shared storage, not in an instance.
     const provider = this.instances.values().next().value?.provider ?? this.providerFor('http://localhost')
     const found = await provider.AccessToken.find(token).catch(() => undefined)
-    if (!found || found.clientId !== HALO_CLIENT_ID || !found.accountId) return null
-    return this.deps.db.select().from(users).where(eq(users.publicId, found.accountId)).get() ?? null
+    if (!found || found.clientId !== clientId || !found.accountId || !found.jti) return null
+    const user = this.deps.db.select().from(users).where(eq(users.publicId, found.accountId)).get()
+    return user ? { user, tokenId: found.jti } : null
   }
 
   /** Handles a request under /oidc. */
@@ -222,14 +250,15 @@ export class SignInService {
   }
 
   /**
-   * The grant that lets Halo have the scopes it asked for (from the ones this
-   * server offers), for the person signing in. Kept and extended if the
-   * sign-in already has one for the same person.
+   * The grant that lets the app have the scopes it asked for (from the ones
+   * this server offers that app), for the person signing in. Kept and extended
+   * if the sign-in already has one for the same person.
    */
   private async grantFor(provider: Provider, details: Awaited<ReturnType<Provider['interactionDetails']>>, accountId: string): Promise<string> {
     const existing = details.grantId ? await provider.Grant.find(details.grantId) : undefined
     const grant = existing && existing.accountId === accountId ? existing : new provider.Grant({ accountId, clientId: String(details.params.client_id) })
-    const asked = String(details.params.scope ?? '').split(' ').filter((s) => HALO_SCOPES.includes(s))
+    const allowed = CLIENT_SCOPES[String(details.params.client_id)] ?? []
+    const asked = String(details.params.scope ?? '').split(' ').filter((s) => allowed.includes(s))
     grant.addOIDCScope(asked.join(' '))
     return grant.save()
   }
@@ -245,7 +274,7 @@ export class SignInService {
     const details = await provider.interactionDetails(req, res)
     if (details.uid !== uid) throw new Error('interaction mismatch')
     const base = `${OIDC_PATH}/interaction/${uid}`
-    const appName = details.params.client_id === HALO_CLIENT_ID ? 'Halo' : 'An app'
+    const appName = appNameFor(details.params.client_id)
 
     if (action === '/abort') {
       if (req.method !== 'GET') return this.methodNotAllowed(res)
@@ -311,7 +340,7 @@ export class SignInService {
     }
     if (!this.deps.signIn.stillCurrent(checked.user)) return render(401, { name, error: "That name and password don't match." })
     this.deps.db.update(users).set({ lastActiveAt: new Date() }).where(eq(users.id, checked.user.id)).run()
-    // Typing the password is the confirmation: sign in and grant Halo its scopes in one step.
+    // Typing the password is the confirmation: sign in and grant the app its scopes in one step.
     const accountId = checked.user.publicId
     await finish({ login: { accountId }, consent: { grantId: await this.grantFor(provider, details, accountId) } }, false)
     // The grant was saved across awaits: if the password changed in that time, the change's
@@ -343,6 +372,15 @@ export class SignInService {
           response_types: ['code'],
           redirect_uris: [HALO_REDIRECT_URI, HALO_APP_REDIRECT_URI],
           post_logout_redirect_uris: [HALO_APP_SIGNED_OUT_URI],
+        },
+        {
+          client_id: LMP_CLIENT_ID,
+          client_name: 'Last Music Player',
+          application_type: 'native',
+          token_endpoint_auth_method: 'none',
+          grant_types: ['authorization_code'],
+          response_types: ['code'],
+          redirect_uris: LMP_REDIRECT_URIS,
         },
       ],
       jwks: { keys: [this.signingKey] },
@@ -379,7 +417,7 @@ export class SignInService {
           enabled: true,
           userCodeInputSource: (ctx, form, _out, err) => page(ctx, err ? 400 : 200, deviceCodePage(serverName(), form, deviceCodeError(err))),
           userCodeConfirmSource: (ctx, form, client, _deviceInfo, userCode) =>
-            page(ctx, 200, deviceConfirmPage({ serverName: serverName(), appName: client.clientId === HALO_CLIENT_ID ? 'Halo' : 'An app', userCode, form })),
+            page(ctx, 200, deviceConfirmPage({ serverName: serverName(), appName: appNameFor(client.clientId), userCode, form })),
           successSource: (ctx) => page(ctx, 200, messagePage(serverName(), "You're signed in", 'Go back to your TV. Halo opens there in a moment.')),
         },
         rpInitiatedLogout: {
