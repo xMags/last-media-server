@@ -156,7 +156,7 @@ function AboutBox({ settings }: { settings: Settings }) {
   return (
     <section className="box">
       <h2>About this server</h2>
-      <dl className="dl">
+      <dl className="dl dl-end">
         <dt>Status</dt>
         <dd>{status.online ? <span className="chip ok"><span className="dot" />Online</span> : <span className="chip bad"><span className="dot off" />Can't reach</span>}</dd>
         <dt>Version</dt><dd className="mono" style={{ fontSize: 12.5 }}>{status.version ?? '·'}</dd>
