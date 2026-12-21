@@ -19,6 +19,7 @@ import {
   searchArtists,
   searchTracks,
   trackById,
+  tracksByGenre,
   tracksOfAlbum,
   tracksOfArtist,
 } from '../music/catalog.js'
@@ -45,6 +46,8 @@ const ID = /^[0-9A-Za-z]{16}$/
 const SHELF_SIZE = 20
 const GENRE_ROWS = 3
 const GENRE_MIN_SONGS = 4
+/** The most albums or artists a row lists in full. */
+const MAX_LIST = 5000
 
 /** The one region offered. It is the Player's own default, so its region choice stays as it is. */
 const REGION = 'in'
@@ -96,29 +99,71 @@ export function catalogRoutes(deps: AppDeps) {
     return c.json({ storefronts: [{ code: REGION, name: getSetting(db, 'serverName') }] })
   })
 
-  /** Home: recently added, picked for you, artists, then the biggest genres. */
-  app.get('/music/catalog/discovery', (c) => {
-    const { user, libIds } = auth(c)
-    const shelves: Array<{ id: string; title: string; resourceType: string; items: object[] }> = []
-    const add = (id: string, title: string, resourceType: string, items: object[]) => {
-      if (items.length) shelves.push({ id, title, resourceType, items })
-    }
-    add('recently-added', 'Recently added', 'album', albumList(db, libIds, 'newest', SHELF_SIZE, 0).map(shapes.albumItem))
-    const everyAlbum = albumList(db, libIds, 'newest', 5000, 0)
-    add('picked-for-you', 'Picked for you', 'album', dailyOrder(everyAlbum, user.id).slice(0, SHELF_SIZE).map(shapes.albumItem))
-    const artists = listArtists(db, libIds)
-      .sort((a, b) => b.albumCount - a.albumCount || a.name.localeCompare(b.name))
-      .slice(0, SHELF_SIZE)
-    add('artists', 'Artists', 'artist', artists.map((a) => shapes.artistItem(a, artistArt(libIds, a.id))))
+  /**
+   * Home's rows, each with its whole list. A row on Home shows the first
+   * SHELF_SIZE items; "See all" (every row offers it) pages the whole list
+   * from /catalog/shelves/<id>. `items(offset, limit)` writes only the asked part,
+   * so artist pictures are looked up for one page at a time.
+   */
+  type Row = { id: string; title: string; resourceType: 'album' | 'artist' | 'song'; total: number; items: (offset: number, limit: number) => object[] }
+
+  const genreRowId = (name: string) => `genre-${createHash('sha256').update(name).digest('hex').slice(0, 12)}`
+
+  const homeRows = (userId: number, libIds: number[]): Row[] => {
+    const newest = albumList(db, libIds, 'newest', MAX_LIST, 0)
+    const picked = dailyOrder(newest, userId)
+    const artists = listArtists(db, libIds).sort((a, b) => b.albumCount - a.albumCount || a.name.localeCompare(b.name))
+    const rows: Row[] = [
+      { id: 'recently-added', title: 'Recently added', resourceType: 'album', total: newest.length, items: (o, l) => newest.slice(o, o + l).map(shapes.albumItem) },
+      { id: 'picked-for-you', title: 'Picked for you', resourceType: 'album', total: picked.length, items: (o, l) => picked.slice(o, o + l).map(shapes.albumItem) },
+      {
+        id: 'artists',
+        title: 'Artists',
+        resourceType: 'artist',
+        total: artists.length,
+        items: (o, l) => artists.slice(o, o + l).map((a) => shapes.artistItem(a, artistArt(libIds, a.id))),
+      },
+    ]
     const biggest = genres(db, libIds)
       .filter((g) => g.songCount >= GENRE_MIN_SONGS)
       .sort((a, b) => b.songCount - a.songCount)
       .slice(0, GENRE_ROWS)
     for (const g of biggest) {
-      add(`genre-${createHash('sha256').update(g.name).digest('hex').slice(0, 12)}`, g.name, 'song', randomTracks(db, libIds, SHELF_SIZE, { genre: g.name }).map(shapes.songItem))
+      rows.push({
+        id: genreRowId(g.name),
+        title: g.name,
+        resourceType: 'song',
+        total: g.songCount,
+        items: (o, l) => tracksByGenre(db, libIds, g.name, l, o).map(shapes.songItem),
+      })
     }
+    return rows.filter((r) => r.total > 0)
+  }
+
+  app.get('/music/catalog/discovery', (c) => {
+    const { user, libIds } = auth(c)
+    const shelves = homeRows(user.id, libIds).map((r) => ({
+      id: r.id,
+      title: r.title,
+      resourceType: r.resourceType,
+      items: r.resourceType === 'song' && r.total > SHELF_SIZE
+        ? randomTracks(db, libIds, SHELF_SIZE, { genre: r.title }).map(shapes.songItem)
+        : r.items(0, SHELF_SIZE),
+      seeAll: true,
+    }))
     c.header('cache-control', 'no-store')
     return c.json({ shelves })
+  })
+
+  /** A Home row in full, a page at a time: "See all". */
+  app.get('/music/catalog/shelves/:id', (c) => {
+    const { user, libIds } = auth(c)
+    const row = homeRows(user.id, libIds).find((r) => r.id === c.req.param('id'))
+    if (!row) throw notFound()
+    const offset = Math.max(0, Number.parseInt(c.req.query('offset') ?? '0', 10) || 0)
+    const limit = Math.min(100, Math.max(1, Number.parseInt(c.req.query('limit') ?? '50', 10) || 50))
+    const next = offset + limit
+    return c.json({ id: row.id, resourceType: row.resourceType, items: row.items(offset, limit), ...(next < row.total ? { nextOffset: next } : {}) })
   })
 
   // ---- Pages by identity (search and the library open these) -----------------------
@@ -216,6 +261,24 @@ export function catalogRoutes(deps: AppDeps) {
       singles: releases.filter((a) => shapes.releaseType(a) !== 'album').map(shapes.albumItem),
       similarArtists: [],
     })
+  })
+
+  /** "See all" on an artist page opened from Home, a page at a time. */
+  app.get('/music/catalog/artists/:id/view/:section', (c) => {
+    const { libIds } = auth(c)
+    const id = c.req.param('id')
+    const artist = ID.test(id) ? artistById(db, libIds, id) : undefined
+    if (!artist) throw notFound()
+    const offset = Math.max(0, Number.parseInt(c.req.query('offset') ?? '0', 10) || 0)
+    const limit = Math.min(100, Math.max(1, Number.parseInt(c.req.query('limit') ?? '50', 10) || 50))
+    const page = (resourceType: string, all: object[]) =>
+      c.json({ resourceType, items: all.slice(offset, offset + limit), ...(offset + limit < all.length ? { nextOffset: offset + limit } : {}) })
+    const section = c.req.param('section')
+    if (section === 'top-songs') return page('song', tracksOfArtist(db, libIds, artist.id, MAX_LIST).map(shapes.songItem))
+    if (section === 'similar-artists') return page('artist', [])
+    if (section !== 'full-albums' && section !== 'singles') throw notFound()
+    const releases = albumsOfArtist(db, libIds, artist.id).filter((a) => (section === 'singles') === (shapes.releaseType(a) !== 'album'))
+    return page('album', releases.map(shapes.albumItem))
   })
 
   // ---- Search ------------------------------------------------------------------------
