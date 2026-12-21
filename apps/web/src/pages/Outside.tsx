@@ -192,7 +192,7 @@ function upstreamFor(place: ProxyPlace, port: number): string {
   return `${lan ? host : '<this computer\'s address>'}:${port}`
 }
 
-function ProxyBox({ address, port }: { address: string; port: number }) {
+function ProxyBox({ address, setAddress, port }: { address: string; setAddress: (a: string) => void; port: number }) {
   const [kind, setKind] = useState<'caddy' | 'nginx'>('caddy')
   const [place, setPlace] = useState<ProxyPlace>('docker')
   const typed = address.trim().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '').toLowerCase()
@@ -215,6 +215,12 @@ function ProxyBox({ address, port }: { address: string; port: number }) {
     <section className="box">
       <h2>Your own reverse proxy</h2>
       <ol className="guide">
+        <li>
+          <div className="guide-title">Choose your domain</div>
+          <div className="guide-text">The name your apps will use, for example media.example.com. The steps below fill it in for you.</div>
+          <input id="outside-address" className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="media.example.com"
+            inputMode="url" autoComplete="off" spellCheck={false} maxLength={512} aria-label="Domain" />
+        </li>
         <li>
           <div className="guide-title">Point your domain at your home</div>
           <div className="guide-text">At the company that runs your domain's DNS (Cloudflare, your registrar, ...), add a record like this:</div>
@@ -256,8 +262,13 @@ function ProxyBox({ address, port }: { address: string; port: number }) {
           {place === 'other' && (
             <div className="guide-text">Use this computer's address on your home network in place of <b>{'<this computer\'s address>'}</b>, for example 192.168.1.20. Your router's list of devices shows it.</div>
           )}
+          {place === 'docker' && (
+            <ul className="guide-tips">
+              <li>If your proxy's log says it can't find host.docker.internal (usual on Linux), add <code className="code-chip">extra_hosts: ["host.docker.internal:host-gateway"]</code> to the proxy's service in its compose file and recreate it.</li>
+            </ul>
+          )}
           <div className="guide-text">
-            {typed ? <>This is filled in for <b>{typed}</b>. </> : <>Type your domain under <b>Your address</b> below and this fills it in. </>}
+            {typed ? <>This is filled in for <b>{typed}</b>. </> : <>Enter your domain in step 1 and this fills it in. </>}
             Copy it into your proxy's configuration:
           </div>
           <div className="snippet">
@@ -275,7 +286,7 @@ function ProxyBox({ address, port }: { address: string; port: number }) {
         <li>
           <div className="guide-title">Check that it works</div>
           <div className="guide-text">
-            Type your domain in <b>Your address</b> below and select <b>Check and use</b>. The server calls itself through the internet to make sure it's really reachable. If it fails, the message says which part to look at: the DNS record, the router, the certificate, or the proxy's configuration. A new DNS record can take a few minutes to be seen everywhere.
+            Select <b>Check and use</b> below. The server calls itself through the internet to make sure it's really reachable. If it fails, the message says which part to look at: the DNS record, the router, the certificate, or the proxy's configuration. A new DNS record can take a few minutes to be seen everywhere.
           </div>
           <div className="guide-text">When it says <b>It works</b>, your apps get the address automatically. In Halo, sign in with the address it shows, ending in <b>/halo</b>.</div>
         </li>
@@ -284,7 +295,14 @@ function ProxyBox({ address, port }: { address: string; port: number }) {
   )
 }
 
-function AddressBox({ view, address, setAddress, onChanged }: { view: OutsideView; address: string; setAddress: (a: string) => void; onChanged: (v: OutsideView) => void }) {
+function AddressBox({ view, address, setAddress, onChanged, fieldAbove }: {
+  view: OutsideView
+  address: string
+  setAddress: (a: string) => void
+  onChanged: (v: OutsideView) => void
+  /** The domain is typed in the guide above (proxy setup), so this box only checks it. */
+  fieldAbove: boolean
+}) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<OutsideCheckResult | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -328,15 +346,27 @@ function AddressBox({ view, address, setAddress, onChanged }: { view: OutsideVie
           {error && <div className="box-body"><div className="notice error" role="alert">{error}</div></div>}
           <div className="box-foot end">
             <button type="button" className="link-btn danger" onClick={() => void forget()}>Forget</button>
-            <button type="button" className="btn" onClick={() => { setAddress(view.outsideUrl); setEditing(true) }}>Change</button>
+            <button type="button" className="btn" onClick={() => {
+              setAddress(view.outsideUrl.replace(/^https?:\/\//, ''))
+              setEditing(true)
+              if (fieldAbove) requestAnimationFrame(() => document.getElementById('outside-address')?.focus())
+            }}>Change</button>
             <button type="button" className="btn primary" disabled={busy} onClick={() => void check()}><I.Refresh size={14} />{busy ? 'Checking…' : 'Check again'}</button>
           </div>
         </>
       ) : (
         <form onSubmit={check}>
           <div className="box-body form" style={{ gap: 10 }}>
-            <label className="label" htmlFor="outside-address">Domain</label>
-            <input id="outside-address" className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="media.example.com" inputMode="url" autoComplete="off" spellCheck={false} maxLength={512} />
+            {fieldAbove ? (
+              <div className="guide-text">
+                {address.trim() ? <>Domain: <b className="mono">{address.trim()}</b> (from step 1)</> : <>Enter your domain in step 1 first.</>}
+              </div>
+            ) : (
+              <>
+                <label className="label" htmlFor="outside-address">Domain</label>
+                <input id="outside-address" className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="media.example.com" inputMode="url" autoComplete="off" spellCheck={false} maxLength={512} />
+              </>
+            )}
             {result && !result.ok && <div className="notice error" role="alert">{result.message}</div>}
             {error && <div className="notice error" role="alert">{error}</div>}
           </div>
@@ -360,6 +390,11 @@ export function OutsidePage() {
   useEffect(() => {
     if (live.data) setView(live.data)
   }, [live.data])
+  // Start the guide's domain field from the address already in use, once.
+  const savedUrl = view?.outsideUrl ?? ''
+  useEffect(() => {
+    if (savedUrl) setAddress((a) => a || savedUrl.replace(/^https?:\/\//, ''))
+  }, [savedUrl])
 
   const pick = async (mode: OutsideMode) => {
     if (mode === view?.mode) return
@@ -385,8 +420,8 @@ export function OutsidePage() {
             <div className="box-body"><ModeChoice view={view} onPick={(m) => void pick(m)} /></div>
           </section>
           {view.mode === 'tunnel' && <TunnelBox view={view} onChanged={setView} />}
-          {view.mode === 'proxy' && <ProxyBox address={address || view.outsideUrl} port={publishedPort(view.port)} />}
-          {view.mode !== 'off' && <AddressBox view={view} address={address} setAddress={setAddress} onChanged={setView} />}
+          {view.mode === 'proxy' && <ProxyBox address={address} setAddress={setAddress} port={publishedPort(view.port)} />}
+          {view.mode !== 'off' && <AddressBox view={view} address={address} setAddress={setAddress} onChanged={setView} fieldAbove={view.mode === 'proxy'} />}
         </>
       )}
     </>
