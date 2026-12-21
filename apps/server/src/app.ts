@@ -21,6 +21,7 @@ import { meRoutes } from './admin/me.js'
 import { inviteRoutes } from './admin/invites.js'
 import { haloRoutes } from './halo/routes.js'
 import { accountRoutes } from './lmp/account.js'
+import { catalogRoutes } from './lmp/catalog.js'
 import { playerSignInRoutes } from './lmp/signInKey.js'
 import { userRoutes } from './admin/users.js'
 import type { AppDeps, AppEnv } from './context.js'
@@ -81,6 +82,7 @@ export function createApp(deps: AppDeps) {
   app.route('/v1/sign-in', playerSignInRoutes(deps))
   // Before the Provider API: its signed stream links share /v1/stream/ and pass the rest on.
   app.route('/v1', accountRoutes(deps))
+  app.route('/v1', catalogRoutes(deps))
   app.route('/v1', providerRoutes(deps))
   // Bodies are capped before anything reads them: Subsonic form posts are small, Halo's
   // library and watch history syncs larger.

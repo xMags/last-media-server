@@ -12,8 +12,9 @@ import { readJson } from '../http/validate.js'
 import { serveFile } from '../media/range.js'
 import { type TrackRow, albumCover, allTracks, lyricsOf, randomTracks, searchTracks, trackById, tracksOfArtist } from '../music/catalog.js'
 import { LMP_CLIENT_ID } from '../oidc/service.js'
-import { parseSourceUrl, sourceUrl } from '../surfaces/provider.js'
+import { parseSourceUrl } from '../surfaces/provider.js'
 import { publicOrigin, serverId } from '../surfaces/common.js'
+import { COVER_PREFIX, accountAuth, accountShapes, bearerOf } from './common.js'
 import { isPlayerSignInKey, makePlayerKey } from './signInKey.js'
 import { STREAM_LINK_TTL_MS, streamToken, verifyStreamToken } from './streamLinks.js'
 
@@ -35,7 +36,6 @@ import { STREAM_LINK_TTL_MS, streamToken, verifyStreamToken } from './streamLink
  */
 
 const ID = /^[0-9A-Za-z]{16}$/
-const COVER_PREFIX = 'album_'
 const HISTORY_LIMIT_MAX = 1000
 const MAX_PLAYLIST_TRACKS = 5000
 const MAX_PLAYLISTS = 1000
@@ -75,39 +75,13 @@ export function accountRoutes(deps: AppDeps) {
   const sid = serverId(deps.secret)
   const app = new Hono()
 
-  const bearerOf = (c: Context) => {
-    const header = c.req.header('authorization')
-    return header?.toLowerCase().startsWith('bearer ') ? header.slice(7).trim() : ''
-  }
-
-  /** The signed-in person: their key, and the libraries they may see. */
-  const auth = (c: Context) => {
-    const found = resolveKey(db, bearerOf(c), deps.now())
-    if (!found) throw new ApiError(401, 'unauthorized', 'Sign in again.')
-    return { ...found, libIds: visibleLibraryIds(db, found.user) }
-  }
+  const auth = (c: Context) => accountAuth(deps, c)
 
   const notFound = () => new ApiError(404, 'not_found', "That isn't on this server.")
   const now = () => deps.now().getTime()
   const iso = (ms: number) => new Date(ms).toISOString()
 
-  const coverLink = (t: Pick<TrackRow, 'albumId' | 'albumHasCover'>) => (t.albumHasCover ? `/v1/music/art/${COVER_PREFIX}${t.albumId}` : undefined)
-
-  /** The Player's portable song. */
-  const trackJson = (t: TrackRow) => ({
-    id: t.id,
-    title: t.title,
-    artist: t.artistName,
-    album: t.albumName,
-    genre: t.genre ?? undefined,
-    artworkUrl: coverLink(t),
-    provider: 'library',
-    sourceUrl: sourceUrl(sid, 'track', t.id),
-    catalogId: t.id,
-    albumCatalogId: t.albumId,
-    artistCatalogId: t.artistId,
-    durationSec: t.durationMs ? t.durationMs / 1000 : undefined,
-  })
+  const { trackJson } = accountShapes(sid)
 
   /** Which of our songs the Player means: by id, then by link. */
   const trackIdOf = (ref: z.infer<typeof TrackRef>): string | null => {
@@ -137,7 +111,7 @@ export function accountRoutes(deps: AppDeps) {
         browser: { authorizePath: '/oidc/auth', tokenPath: '/oidc/token', clientId: LMP_CLIENT_ID, sessionPath: '/v1/sign-in/key' },
         password: true,
       },
-      features: ['search', 'lyrics', 'related'],
+      features: ['catalog', 'search', 'lyrics', 'related'],
     })
   })
 
@@ -405,10 +379,21 @@ export function accountRoutes(deps: AppDeps) {
     }
   }
 
+  /**
+   * The Player's first-run welcome picks languages and artists from an online
+   * catalogue this server doesn't have, so it is always answered as done.
+   * Only the answer says so; what is stored stays the Player's own.
+   */
+  const withWelcomeDone = (prefs: Record<string, unknown>, user: { createdAt: Date }) => {
+    const onboarding = prefs.onboarding && typeof prefs.onboarding === 'object' && !Array.isArray(prefs.onboarding) ? (prefs.onboarding as Record<string, unknown>) : {}
+    if (typeof onboarding.completedAt === 'string') return prefs
+    return { ...prefs, onboarding: { ...onboarding, completedAt: user.createdAt.toISOString() } }
+  }
+
   app.get('/music/preferences', (c) => {
     const { user } = auth(c)
     c.header('cache-control', 'no-store')
-    return c.json({ preferences: preferencesOf(user.id) })
+    return c.json({ preferences: withWelcomeDone(preferencesOf(user.id), user) })
   })
 
   /** A shallow merge into what is kept; a key sent as null is removed. */
@@ -437,7 +422,7 @@ export function accountRoutes(deps: AppDeps) {
         .onConflictDoUpdate({ target: lmpPreferences.userId, set: { value, updatedAt: now() } })
         .run()
     })
-    return c.json({ preferences: preferencesOf(user.id) })
+    return c.json({ preferences: withWelcomeDone(preferencesOf(user.id), user) })
   })
 
   // ---- Playback and pictures ----------------------------------------------------------

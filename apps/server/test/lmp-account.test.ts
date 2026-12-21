@@ -48,7 +48,7 @@ describe('Last Music Player account API', () => {
     const body = await res.json()
     expect(body).toMatchObject({
       signIn: { browser: { authorizePath: '/oidc/auth', tokenPath: '/oidc/token', clientId: 'last-music-player', sessionPath: '/v1/sign-in/key' }, password: true },
-      features: ['search', 'lyrics', 'related'],
+      features: ['catalog', 'search', 'lyrics', 'related'],
     })
     expect(typeof body.name).toBe('string')
   })
@@ -166,10 +166,15 @@ describe('Last Music Player account API', () => {
 
   it('merges preferences', async () => {
     const { call } = await setup()
-    expect(await (await call('/music/preferences')).json()).toEqual({ preferences: {} })
+    // The first-run welcome needs an online catalogue, so it is always done here.
+    const welcomeDone = { onboarding: { completedAt: expect.any(String) } }
+    expect(await (await call('/music/preferences')).json()).toEqual({ preferences: welcomeDone })
     await call('/music/preferences', { method: 'PUT', body: { theme: 'dark', accent: 'teal' } })
     await call('/music/preferences', { method: 'PUT', body: { accent: null, dataSaver: true } })
-    expect(await (await call('/music/preferences')).json()).toEqual({ preferences: { theme: 'dark', dataSaver: true } })
+    expect(await (await call('/music/preferences')).json()).toEqual({ preferences: { theme: 'dark', dataSaver: true, ...welcomeDone } })
+    // What the Player sets itself is kept.
+    await call('/music/preferences', { method: 'PUT', body: { onboarding: { completedAt: '2026-01-01T00:00:00.000Z' } } })
+    expect((await (await call('/music/preferences')).json()).preferences.onboarding).toEqual({ completedAt: '2026-01-01T00:00:00.000Z' })
   })
 
   it('plays through signed links tied to the key', async () => {
@@ -239,6 +244,105 @@ describe('Last Music Player account API', () => {
     for (const p of ['/v1/auth/me', '/v1/music/library', '/v1/music/preferences', '/v1/music/search?q=a']) {
       expect((await s.request(p)).status).toBe(401)
       expect((await s.request(p, { headers: { authorization: 'Bearer lms_00000000000000000000000000000000' } })).status).toBe(401)
+    }
+  })
+})
+
+describe('Last Music Player catalogue from the library', () => {
+  it('fills Home with rows of albums, artists and genres', async () => {
+    const { call } = await setup()
+    const res = await call('/music/catalog/discovery?storefront=in&includeCityChartGroups=true')
+    expect(res.status).toBe(200)
+    const { shelves } = await res.json()
+    expect(shelves.map((s: { id: string }) => s.id)).toEqual(['recently-added', 'picked-for-you', 'artists'])
+    const [recent, picked, artists] = shelves
+    expect(recent).toMatchObject({ title: 'Recently added', resourceType: 'album' })
+    expect(recent.items.map((a: { title: string }) => a.title).sort()).toEqual(['Static', 'Tidal'])
+    expect(recent.items.find((a: { title: string }) => a.title === 'Tidal')).toMatchObject({
+      resourceType: 'album', artistName: 'Harbour Lights', trackCount: 2, artworkUrl: expect.stringMatching(/^\/v1\/music\/art\/[A-Za-z0-9_-]{22}$/),
+    })
+    expect(picked.items).toHaveLength(2)
+    expect(artists.items.map((a: { title: string }) => a.title).sort()).toEqual(['Glass Coast', 'Harbour Lights'])
+    // Picked for you keeps its order through the day.
+    const again = (await (await call('/music/catalog/discovery?storefront=in')).json()).shelves[1]
+    expect(again.items.map((a: { catalogId: string }) => a.catalogId)).toEqual(picked.items.map((a: { catalogId: string }) => a.catalogId))
+  })
+
+  it('adds a row for a genre with enough songs', async () => {
+    const s = makeServer({ tagReader: async (file) => ({ common: { title: path.basename(file), artist: 'A', album: 'B', genres: ['Jazz'] }, format: { duration: 60 } }) as never })
+    for (const n of [1, 2, 3, 4]) writeFile(s.deps.env.mediaRoot, `music/${n}.mp3`, 100)
+    const cookie = await s.claim()
+    await s.request('/api/libraries', { body: { name: 'Music', kind: 'music', folders: ['music'] }, cookie })
+    await s.deps.scanner.whenIdle()
+    const { access_token } = await (await s.request('/v1/auth/password', { body: { name: 'Dev', password: 'correct horse' } })).json()
+    const { shelves } = await (await s.request('/v1/music/catalog/discovery?storefront=in', { headers: { authorization: `Bearer ${access_token}` } })).json()
+    const jazz = shelves.find((x: { title: string }) => x.title === 'Jazz')
+    expect(jazz).toMatchObject({ resourceType: 'song' })
+    expect(jazz.items).toHaveLength(4)
+    expect(jazz.items[0]).toMatchObject({ resourceType: 'song', provider: 'library', id: expect.stringMatching(/^[0-9A-Za-z]{16}$/), sourceUrl: expect.stringMatching(/^https:\/\/lms\.invalid\//) })
+  })
+
+  it('opens albums and artists from Home rows', async () => {
+    const { call } = await setup()
+    const { shelves } = await (await call('/music/catalog/discovery?storefront=in')).json()
+    const tidal = shelves[0].items.find((a: { title: string }) => a.title === 'Tidal')
+    const album = await (await call(`/music/catalog/albums/${tidal.catalogId}?storefront=in`)).json()
+    expect(album.album).toMatchObject({ resourceType: 'album', title: 'Tidal' })
+    expect(album.tracks.map((t: { title: string }) => t.title)).toEqual(['Opening', 'Undertow'])
+    expect(album.tracks[0]).toMatchObject({ resourceType: 'song', albumCatalogId: tidal.catalogId })
+
+    const harbour = shelves[2].items.find((a: { title: string }) => a.title === 'Harbour Lights')
+    const artist = await (await call(`/music/catalog/artists/${harbour.catalogId}?storefront=in`)).json()
+    expect(artist.artist).toMatchObject({ resourceType: 'artist', title: 'Harbour Lights' })
+    expect(artist.topSongs).toHaveLength(2)
+    // Two songs make a single.
+    expect(artist.singles.map((a: { title: string }) => a.title)).toEqual(['Tidal'])
+    expect((await call('/music/catalog/albums/0000000000000000?storefront=in')).status).toBe(404)
+  })
+
+  it('opens albums and artists by identity, as search and the library do', async () => {
+    const { call, library } = await setup()
+    const opening = (await library()).tracks.find((t: { title: string }) => t.title === 'Opening')
+    const byId = await (await call(`/music/catalog/albums/detail?catalogId=${opening.albumCatalogId}`)).json()
+    expect(byId.release).toMatchObject({ name: 'Tidal', provider: 'library', catalogId: opening.albumCatalogId })
+    expect(byId.tracks.map((t: { id: string }) => t.id)).toContain(opening.id)
+    const byName = await (await call('/music/catalog/albums/detail?name=tidal')).json()
+    expect(byName.release.catalogId).toBe(opening.albumCatalogId)
+
+    const artist = await (await call(`/music/catalog/artists/detail?catalogId=${opening.artistCatalogId}`)).json()
+    expect(artist.artist).toMatchObject({ name: 'Harbour Lights', provider: 'library' })
+    expect(artist.releases).toEqual([expect.objectContaining({ name: 'Tidal', releaseType: 'single' })])
+    const singles = await (await call(`/music/catalog/artists/detail/view/singles?catalogId=${opening.artistCatalogId}&limit=50`)).json()
+    expect(singles.items.map((a: { name: string }) => a.name)).toEqual(['Tidal'])
+    expect((await (await call(`/music/catalog/artists/detail/view/full-albums?catalogId=${opening.artistCatalogId}`)).json()).items).toEqual([])
+
+    const resolved = await (await call('/music/catalog/artists/resolve?storefront=in&name=harbour%20lights')).json()
+    expect(resolved.artist).toMatchObject({ catalogId: opening.artistCatalogId })
+    expect((await call('/music/catalog/artists/resolve?storefront=in&name=nobody')).status).toBe(404)
+
+    const songAlbum = await (await call(`/music/catalog/songs/album?storefront=in&catalogId=${opening.id}`)).json()
+    expect(songAlbum.album).toEqual({ provider: 'library', catalogId: opening.albumCatalogId, name: 'Tidal', artistName: 'Harbour Lights' })
+  })
+
+  it('searches songs, artists and albums at once', async () => {
+    const { call } = await setup()
+    const found = await (await call('/music/search/all?q=tidal')).json()
+    expect(found.albums).toEqual([expect.objectContaining({ name: 'Tidal', provider: 'library' })])
+    expect(found.songs.map((t: { title: string }) => t.title).sort()).toEqual(['Opening', 'Undertow'])
+    const artists = await (await call('/music/search/all?q=glass')).json()
+    expect(artists.artists).toEqual([expect.objectContaining({ name: 'Glass Coast', provider: 'library' })])
+    expect(await (await call('/music/search/all?q=')).json()).toEqual({ songs: [], artists: [], albums: [], playlists: [] })
+  })
+
+  it('offers one region', async () => {
+    const { call } = await setup()
+    expect((await (await call('/music/catalog/storefronts')).json()).storefronts).toEqual([{ code: 'in', name: expect.any(String) }])
+  })
+
+  it('refuses the catalogue without a valid key', async () => {
+    const { s } = await setup()
+    for (const p of ['/v1/music/catalog/discovery?storefront=in', '/v1/music/catalog/storefronts', '/v1/music/search/all?q=a', '/v1/music/catalog/albums/detail?name=x']) {
+      expect((await s.request(p)).status).toBe(401)
     }
   })
 })
