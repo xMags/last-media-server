@@ -171,13 +171,45 @@ function TunnelBox({ view, onChanged }: { view: OutsideView; onChanged: (v: Outs
   )
 }
 
-function ProxyBox({ address }: { address: string }) {
+type ProxyPlace = 'docker' | 'host' | 'other'
+
+/**
+ * The port a proxy outside the container reaches this server on. Docker may
+ * publish the server on another port than it listens on, so the port the
+ * console was opened at wins; opened at a domain (no port), the server's own.
+ */
+function publishedPort(listening: number): number {
+  return Number(window.location.port) || listening
+}
+
+/** Where the proxy reaches this server from, which decides the address in its configuration. */
+function upstreamFor(place: ProxyPlace, port: number): string {
+  if (place === 'docker') return `host.docker.internal:${port}`
+  if (place === 'host') return `localhost:${port}`
+  // The console's own address is a good guess only when it is a home-network one.
+  const host = window.location.hostname
+  const lan = (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) && !host.startsWith('127.')) || host.endsWith('.local')
+  return `${lan ? host : '<this computer\'s address>'}:${port}`
+}
+
+function ProxyBox({ address, port }: { address: string; port: number }) {
   const [kind, setKind] = useState<'caddy' | 'nginx'>('caddy')
-  const domain = (address.trim().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '') || 'media.example.com').toLowerCase()
-  const upstream = `${window.location.hostname === 'localhost' ? '<this server address>' : window.location.hostname}:${window.location.port || '4810'}`
+  const [place, setPlace] = useState<ProxyPlace>('docker')
+  const typed = address.trim().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '').toLowerCase()
+  const domain = typed || 'media.example.com'
+  const sub = typed.split('.').length > 2 ? typed.split('.')[0] : 'media'
+  const upstream = upstreamFor(place, port)
   const snippets = {
     caddy: `${domain} {\n\treverse_proxy ${upstream}\n}`,
-    nginx: `server {\n    listen 443 ssl;\n    server_name ${domain};\n    # ssl_certificate and ssl_certificate_key from your certificate tool\n\n    client_max_body_size 64k;\n    location / {\n        proxy_pass http://${upstream};\n        proxy_set_header Host $host;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_buffering off;\n    }\n}`,
+    nginx: `server {\n    listen 80;\n    server_name ${domain};\n\n    location / {\n        proxy_pass http://${upstream};\n        proxy_set_header Host $host;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_buffering off;\n    }\n}`,
+  }
+  const reload = {
+    caddy: (
+      <>Add it to your <b>Caddyfile</b> and reload Caddy: <code className="code-chip">caddy reload</code>, or in Docker <code className="code-chip">docker exec &lt;caddy container&gt; caddy reload --config /etc/caddy/Caddyfile</code>. Caddy gets the HTTPS certificate by itself within a minute.</>
+    ),
+    nginx: (
+      <>Save it as a site (for example <b>/etc/nginx/sites-available/{domain}</b>, linked into <b>sites-enabled</b>), run <code className="code-chip">sudo nginx -t</code> and <code className="code-chip">sudo systemctl reload nginx</code>. Then get the HTTPS certificate with <code className="code-chip">sudo certbot --nginx -d {domain}</code>, which adds the HTTPS part for you.</>
+    ),
   }
   return (
     <section className="box">
@@ -185,11 +217,49 @@ function ProxyBox({ address }: { address: string }) {
       <ol className="guide">
         <li>
           <div className="guide-title">Point your domain at your home</div>
-          <div className="guide-text">At your domain's DNS provider, add an <b>A</b> record for the domain with your home's public IP address. On your router, forward ports <b>80</b> and <b>443</b> to the machine that runs your proxy.</div>
+          <div className="guide-text">At the company that runs your domain's DNS (Cloudflare, your registrar, ...), add a record like this:</div>
+          <dl className="cf-fields">
+            <dt>Type</dt>
+            <dd><code className="code-chip">A</code></dd>
+            <dt>Name</dt>
+            <dd><code className="code-chip">{sub}</code><span className="muted">the part in front of your domain</span></dd>
+            <dt>Value</dt>
+            <dd><span className="muted">Your home's public IP address. Search "what is my IP" on a device at home to see it.</span></dd>
+            <dt>Proxy</dt>
+            <dd><span className="muted">On Cloudflare, set it to <b>DNS only</b> (grey cloud)</span></dd>
+          </dl>
+          <ul className="guide-tips">
+            <li>If your home's IP address changes now and then, you also need a dynamic DNS updater, or the record goes stale. The Cloudflare Tunnel avoids this.</li>
+          </ul>
+        </li>
+        <li>
+          <div className="guide-title">Open two ports on your router</div>
+          <div className="guide-text">In your router's settings, usually under <b>Port forwarding</b> or <b>Virtual server</b>, send these to the computer that runs your proxy:</div>
+          <dl className="cf-fields">
+            <dt>80 TCP</dt>
+            <dd><span className="muted">Lets the proxy prove it owns the domain to get its HTTPS certificate</span></dd>
+            <dt>443 TCP</dt>
+            <dd><span className="muted">HTTPS, what your apps use</span></dd>
+          </dl>
+          <ul className="guide-tips">
+            <li>If the address your router shows for its internet side differs from your public IP, your provider shares one address between homes (CGNAT) and ports can't be opened. Use the Cloudflare Tunnel instead.</li>
+          </ul>
         </li>
         <li>
           <div className="guide-title">Send the domain to this server</div>
-          <div className="guide-text">Add this to your proxy's configuration and reload it. Caddy gets the HTTPS certificate by itself.</div>
+          <div className="guide-text">Where does your proxy run?</div>
+          <div className="segmented" role="group" aria-label="Where the proxy runs" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
+            <button type="button" aria-pressed={place === 'docker'} onClick={() => setPlace('docker')}>This computer, in Docker</button>
+            <button type="button" aria-pressed={place === 'host'} onClick={() => setPlace('host')}>This computer</button>
+            <button type="button" aria-pressed={place === 'other'} onClick={() => setPlace('other')}>Another computer</button>
+          </div>
+          {place === 'other' && (
+            <div className="guide-text">Use this computer's address on your home network in place of <b>{'<this computer\'s address>'}</b>, for example 192.168.1.20. Your router's list of devices shows it.</div>
+          )}
+          <div className="guide-text">
+            {typed ? <>This is filled in for <b>{typed}</b>. </> : <>Type your domain under <b>Your address</b> below and this fills it in. </>}
+            Copy it into your proxy's configuration:
+          </div>
           <div className="snippet">
             <div className="snippet-head">
               <div className="segmented" role="group" aria-label="Proxy">
@@ -200,10 +270,14 @@ function ProxyBox({ address }: { address: string }) {
             </div>
             <pre className="snippet-body">{snippets[kind]}</pre>
           </div>
+          <div className="guide-text">{reload[kind]}</div>
         </li>
         <li>
-          <div className="guide-title">Check it below</div>
-          <div className="guide-text">Enter the domain under <b>Your address</b>. The server checks it reaches this server, then gives it to your apps.</div>
+          <div className="guide-title">Check that it works</div>
+          <div className="guide-text">
+            Type your domain in <b>Your address</b> below and select <b>Check and use</b>. The server calls itself through the internet to make sure it's really reachable. If it fails, the message says which part to look at: the DNS record, the router, the certificate, or the proxy's configuration. A new DNS record can take a few minutes to be seen everywhere.
+          </div>
+          <div className="guide-text">When it says <b>It works</b>, your apps get the address automatically. In Halo, sign in with the address it shows, ending in <b>/halo</b>.</div>
         </li>
       </ol>
     </section>
@@ -311,7 +385,7 @@ export function OutsidePage() {
             <div className="box-body"><ModeChoice view={view} onPick={(m) => void pick(m)} /></div>
           </section>
           {view.mode === 'tunnel' && <TunnelBox view={view} onChanged={setView} />}
-          {view.mode === 'proxy' && <ProxyBox address={address || view.outsideUrl} />}
+          {view.mode === 'proxy' && <ProxyBox address={address || view.outsideUrl} port={publishedPort(view.port)} />}
           {view.mode !== 'off' && <AddressBox view={view} address={address} setAddress={setAddress} onChanged={setView} />}
         </>
       )}

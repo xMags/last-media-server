@@ -357,6 +357,7 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .guide-title { font-weight: 600; color: var(--text-1); }
 .guide-text { color: var(--text-3); font-size: 13px; }
 .guide-text b { color: var(--text-2); font-weight: 600; }
+.guide-text .code-chip { padding: 1px 6px; font-size: 12px; line-height: 1.9; overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .cf-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); margin: 4px 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; font-size: 13px; }
 .cf-fields dt, .cf-fields dd { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--rule); min-height: 40px; display: flex; align-items: center; }
 .cf-fields dt { background: var(--surface-2); color: var(--text-2); font-weight: 600; border-right: 1px solid var(--rule); }
