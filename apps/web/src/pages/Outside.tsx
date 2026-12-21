@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { type OutsideCheckResult, type OutsideMode, type OutsideView, api, errorText } from '../api'
 import * as I from '../icons'
 import { Confirm, CopyButton, useData } from '../ui'
@@ -20,39 +20,54 @@ export function domainHere(): string | null {
   return window.location.origin
 }
 
+const bare = (url: string) => url.replace(/^https?:\/\//, '')
+const domainOf = (typed: string) => typed.trim().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '').toLowerCase()
+
 function Status({ tone, label }: { tone: string; label: string }) {
   return <span className={`svc-status ${tone}`}><span className="svc-dot" aria-hidden="true" />{label}</span>
+}
+
+/** Extra help a step keeps folded away until it is needed. */
+function More({ children }: { children: ReactNode }) {
+  return (
+    <details className="more">
+      <summary><span className="more-chevron" aria-hidden="true"><I.Up size={12} /></span>If something doesn't match</summary>
+      <ul>{children}</ul>
+    </details>
+  )
 }
 
 /** What a way in that isn't chosen still keeps, so the owner sees switching only paused it. */
 function pausedNote(view: OutsideView, way: OutsideMode): string | null {
   if (way === 'off' || way === view.mode) return null
-  const address = view.saved[way].replace(/^https?:\/\//, '')
-  if (way === 'tunnel' && view.tunnel.tokenSet) return address ? `Paused. Keeps its tunnel and ${address}.` : 'Paused. Keeps its tunnel.'
-  if (way === 'proxy' && address) return `Paused. Keeps ${address}.`
+  const address = bare(view.saved[way])
+  if (way === 'tunnel' && view.tunnel.tokenSet) return address ? `Paused · ${address}` : 'Paused'
+  if (way === 'proxy' && address) return `Paused · ${address}`
   return null
 }
 
 function ModeChoice({ view, onPick }: { view: OutsideView; onPick: (m: OutsideMode) => void }) {
-  const mode = view.mode
-  const choices: Array<{ value: OutsideMode; title: string; text: string; tag?: string }> = [
-    { value: 'tunnel', title: 'Cloudflare Tunnel', text: 'Works on any internet connection. No router changes. Needs a free Cloudflare account and a domain on Cloudflare.', tag: 'Recommended' },
-    { value: 'proxy', title: 'My own reverse proxy', text: 'For a home with a public IP address: your router forwards ports 80 and 443 to a proxy such as Caddy or Nginx.', tag: 'Advanced' },
-    { value: 'off', title: 'Home network only', text: 'Apps reach this server only on your home network.' },
+  const choices: Array<{ value: OutsideMode; title: string; text: string; recommended?: boolean }> = [
+    { value: 'tunnel', title: 'Cloudflare Tunnel', text: 'No router changes. Needs a domain on Cloudflare.', recommended: true },
+    { value: 'proxy', title: 'My own reverse proxy', text: 'Your router forwards ports 80 and 443 to Caddy or Nginx.' },
+    { value: 'off', title: 'Home network only', text: 'Apps reach this server only at home.' },
   ]
   return (
     <div className="choice-grid" role="radiogroup" aria-label="How this server is reached">
-      {choices.map((c) => (
-        <button key={c.value} type="button" role="radio" aria-checked={mode === c.value} className="choice" onClick={() => onPick(c.value)}>
-          <span className="choice-head">
-            <span className="choice-radio" aria-hidden="true" />
-            <span className="choice-title">{c.title}</span>
-            {c.tag && <span className={`chip ${c.tag === 'Recommended' ? 'accent' : ''}`}>{c.tag}</span>}
-          </span>
-          <span className="choice-text">{c.text}</span>
-          {pausedNote(view, c.value) && <span className="choice-note">{pausedNote(view, c.value)}</span>}
-        </button>
-      ))}
+      {choices.map((c) => {
+        const note = pausedNote(view, c.value)
+        return (
+          <button key={c.value} type="button" role="radio" aria-checked={view.mode === c.value} className="choice" onClick={() => onPick(c.value)}>
+            <span className="choice-head">
+              <span className="choice-radio" aria-hidden="true" />
+              <span className="choice-title">{c.title}</span>
+              {c.recommended && <span className="chip accent">Recommended</span>}
+            </span>
+            <span className="choice-text">{c.text}</span>
+            {note && <span className="choice-note">{note}</span>}
+          </button>
+        )
+      })}
     </div>
   )
 }
@@ -82,8 +97,7 @@ function TokenForm({ view, onSaved }: { view: OutsideView; onSaved: (v: OutsideV
   if (!editing) {
     return (
       <div className="row" style={{ gap: 10 }}>
-        <span className="chip ok">Saved</span>
-        <span className="muted mono" style={{ fontSize: 12 }}>Tunnel {view.tunnel.tunnelId?.slice(0, 8)}…</span>
+        <span className="muted">Saved · <span className="mono">tunnel {view.tunnel.tunnelId?.slice(0, 8)}</span></span>
         <span style={{ marginLeft: 'auto' }} className="row">
           <button type="button" className="btn small" onClick={() => setEditing(true)}>Replace</button>
           <button type="button" className="link-btn danger" onClick={() => setRemoving(true)}>Remove</button>
@@ -108,66 +122,107 @@ function TokenForm({ view, onSaved }: { view: OutsideView; onSaved: (v: OutsideV
   )
 }
 
-function TunnelBox({ view, onChanged }: { view: OutsideView; onChanged: (v: OutsideView) => void }) {
-  const state = TUNNEL_STATE[view.tunnel.state]
+/** The last step: proves the address reaches this server, then hands it to the apps. */
+function CheckStep({ view, address, setAddress, onChanged, withField }: {
+  view: OutsideView
+  address: string
+  setAddress: (a: string) => void
+  onChanged: (v: OutsideView) => void
+  /** The tunnel's domain is typed here; the proxy's was typed in its first step. */
+  withField: boolean
+}) {
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<OutsideCheckResult | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const domain = domainOf(address)
+  const waiting = view.mode === 'tunnel' && view.tunnel.tokenSet && view.tunnel.state !== 'connected'
+
+  const check = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    setResult(null)
+    try {
+      const res = await api<{ result: OutsideCheckResult; view: OutsideView }>('/outside/check', { body: { address: domain } })
+      setResult(res.result)
+      onChanged(res.view)
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="form" style={{ gap: 8 }} onSubmit={check}>
+      <div className="guide-text">
+        {waiting ? <>Wait for the tunnel to show <b>Connected</b>, then check your address.</> : <>The server calls itself through the internet to make sure your address really reaches it.</>}
+      </div>
+      <div className="row" style={{ gap: 8 }}>
+        {withField ? (
+          <input id="outside-address" className="input mono" style={{ flex: 1 }} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="media.example.com"
+            inputMode="url" autoComplete="off" spellCheck={false} maxLength={512} aria-label="Your address" />
+        ) : (
+          <span className="mono" style={{ flex: 1, fontSize: 12.5, color: domain ? 'var(--text-1)' : 'var(--text-4)' }}>{domain || 'Enter your domain in step 1'}</span>
+        )}
+        <button type="submit" className="btn primary" disabled={busy || !domain}>{busy ? 'Checking…' : 'Check and use'}</button>
+      </div>
+      {result && !result.ok && <div className="notice error" role="alert">{result.message}</div>}
+      {error && <div className="notice error" role="alert">{error}</div>}
+    </form>
+  )
+}
+
+interface GuideProps {
+  view: OutsideView
+  address: string
+  setAddress: (a: string) => void
+  onChanged: (v: OutsideView) => void
+  /** Whether the last step (the check) is shown: not once an address works, unless it is being changed. */
+  showCheck: boolean
+}
+
+function TunnelSteps({ view, address, setAddress, onChanged, showCheck }: GuideProps) {
   const service = `localhost:${view.port}`
   const serviceUrl = `http://${service}`
   return (
-    <section className="box">
-      <div className="box-head">
-        <h2>Cloudflare Tunnel</h2>
-        {view.tunnel.tokenSet && <Status tone={state.tone} label={state.label} />}
-      </div>
-      <ol className="guide">
+    <ol className="guide">
+      <li>
+        <div className="guide-title">Create a tunnel</div>
+        <div className="guide-text">
+          In the <a href={CLOUDFLARE_DASHBOARD} target="_blank" rel="noopener noreferrer">Cloudflare dashboard <I.External size={12} /></a>, go to <b>Networking</b>, then <b>Tunnels</b>, and create a <b>Cloudflared</b> tunnel.
+        </div>
+      </li>
+      <li>
+        <div className="guide-title">Paste its install command</div>
+        <div className="guide-text">Copy any of the commands Cloudflare shows. This server takes the token from it and runs the tunnel itself.</div>
+        <TokenForm view={view} onSaved={onChanged} />
+        {view.tunnel.error && <div className="notice error" role="status">{view.tunnel.error}</div>}
+      </li>
+      <li>
+        <div className="guide-title">Add a route</div>
+        <div className="guide-text">Open the tunnel, select <b>Add route</b>, then <b>Published application</b>, and fill it in:</div>
+        <dl className="cf-fields">
+          <dt>Subdomain</dt>
+          <dd><span className="mono">media</span><span className="muted">or any name</span></dd>
+          <dt>Domain</dt>
+          <dd className="muted">Your domain</dd>
+          <dt>Service URL</dt>
+          <dd><span className="mono">{serviceUrl}</span><CopyButton text={serviceUrl} /></dd>
+        </dl>
+        <More>
+          <li>If the form has a separate Type box, pick HTTP and enter {service} as the URL.</li>
+          <li>Use one name in front of your domain. A longer one such as media.home.example.com needs a paid certificate.</li>
+          <li>Don't put a Cloudflare Access login in front of it. Your apps sign in to this server themselves.</li>
+        </More>
+      </li>
+      {showCheck && (
         <li>
-          <div className="guide-title">Create a tunnel in Cloudflare</div>
-          <div className="guide-text">
-            Open the <a href={CLOUDFLARE_DASHBOARD} target="_blank" rel="noopener noreferrer">Cloudflare dashboard <I.External size={12} /></a>, go to <b>Networking</b>, then <b>Tunnels</b>, and create a tunnel of type <b>Cloudflared</b>. Name it anything, for example Last Media Server.
-          </div>
+          <div className="guide-title">Check your address</div>
+          <CheckStep view={view} address={address} setAddress={setAddress} onChanged={onChanged} withField />
         </li>
-        <li>
-          <div className="guide-title">Paste its install command here</div>
-          <div className="guide-text">Cloudflare shows a command to install the connector. Copy any of them; this server only needs the token inside and runs the tunnel itself.</div>
-          <TokenForm view={view} onSaved={onChanged} />
-          {view.tunnel.error && <div className="notice error" role="status" style={{ marginTop: 8 }}>{view.tunnel.error}</div>}
-        </li>
-        <li>
-          <div className="guide-title">Give the tunnel your domain</div>
-          <div className="guide-text">
-            When the status above says <b>Connected</b>, open your tunnel in Cloudflare (<b>Networking</b>, <b>Tunnels</b>, then the tunnel's name). In its <b>Routes</b> box, select <b>Add route</b>, then <b>Published application</b>. Fill it in like this:
-          </div>
-          <dl className="cf-fields">
-            <dt>Subdomain</dt>
-            <dd><code className="code-chip">media</code><span className="muted">or any name you like</span></dd>
-            <dt>Domain</dt>
-            <dd><span className="muted">Pick your domain from the list</span></dd>
-            <dt>Path</dt>
-            <dd><span className="muted">Leave empty</span></dd>
-            <dt>Service URL</dt>
-            <dd><code className="code-chip">{serviceUrl}</code><CopyButton text={serviceUrl} /></dd>
-          </dl>
-          <div className="guide-text">If the form has a separate <b>Type</b> box, pick <b>HTTP</b> (not HTTPS) and enter <b>{service}</b> as the URL.</div>
-          <div className="guide-text">Then save the route. Cloudflare creates the DNS record for you. Your address is the subdomain and domain together, for example <b>media.example.com</b>.</div>
-          <ul className="guide-tips">
-            <li>Use one name in front of your domain. A longer one such as media.home.example.com needs a paid certificate from Cloudflare, so HTTPS fails without it.</li>
-            <li>Don't put a Cloudflare Access login in front of this address. Your apps sign in to this server themselves, and Access would block them.</li>
-          </ul>
-        </li>
-        <li>
-          <div className="guide-title">Check that it works</div>
-          {view.tunnel.tokenSet && view.tunnel.state !== 'connected' && (
-            <div className="guide-text">First wait until the status at the top of this box says <b>Connected</b>.</div>
-          )}
-          <div className="guide-text">
-            Type your address in <b>Your address</b> below and select <b>Check and use</b>. The server calls itself through the internet to make sure it's really reachable. A new address can take a minute to start working, so if the check fails right after saving in Cloudflare, try again shortly.
-          </div>
-          <div className="guide-text">When it says <b>It works</b>, your apps get the address automatically. In Halo, sign in with the address it shows, ending in <b>/halo</b>.</div>
-          {!view.outsideUrl && (
-            <div><button type="button" className="btn small" onClick={() => document.getElementById('outside-address')?.focus()}>Go to Your address</button></div>
-          )}
-        </li>
-      </ol>
-    </section>
+      )}
+    </ol>
   )
 }
 
@@ -192,130 +247,106 @@ function upstreamFor(place: ProxyPlace, port: number): string {
   return `${lan ? host : '<this computer\'s address>'}:${port}`
 }
 
-function ProxyBox({ address, setAddress, port }: { address: string; setAddress: (a: string) => void; port: number }) {
+function ProxySteps({ view, address, setAddress, onChanged, showCheck }: GuideProps) {
   const [kind, setKind] = useState<'caddy' | 'nginx'>('caddy')
   const [place, setPlace] = useState<ProxyPlace>('docker')
-  const typed = address.trim().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '').toLowerCase()
+  const typed = domainOf(address)
   const domain = typed || 'media.example.com'
   const sub = typed.split('.').length > 2 ? typed.split('.')[0] : 'media'
-  const upstream = upstreamFor(place, port)
+  const upstream = upstreamFor(place, publishedPort(view.port))
   const snippets = {
     caddy: `${domain} {\n\treverse_proxy ${upstream}\n}`,
     nginx: `server {\n    listen 80;\n    server_name ${domain};\n\n    location / {\n        proxy_pass http://${upstream};\n        proxy_set_header Host $host;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_buffering off;\n    }\n}`,
   }
-  const reload = {
-    caddy: (
-      <>Add it to your <b>Caddyfile</b> and reload Caddy: <code className="code-chip">caddy reload</code>, or in Docker <code className="code-chip">docker exec &lt;caddy container&gt; caddy reload --config /etc/caddy/Caddyfile</code>. Caddy gets the HTTPS certificate by itself within a minute.</>
-    ),
-    nginx: (
-      <>Save it as a site (for example <b>/etc/nginx/sites-available/{domain}</b>, linked into <b>sites-enabled</b>), run <code className="code-chip">sudo nginx -t</code> and <code className="code-chip">sudo systemctl reload nginx</code>. Then get the HTTPS certificate with <code className="code-chip">sudo certbot --nginx -d {domain}</code>, which adds the HTTPS part for you.</>
-    ),
-  }
   return (
-    <section className="box">
-      <h2>Your own reverse proxy</h2>
-      <ol className="guide">
-        <li>
-          <div className="guide-title">Choose your domain</div>
-          <div className="guide-text">The name your apps will use, for example media.example.com. The steps below fill it in for you.</div>
-          <input id="outside-address" className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="media.example.com"
-            inputMode="url" autoComplete="off" spellCheck={false} maxLength={512} aria-label="Domain" />
-        </li>
-        <li>
-          <div className="guide-title">Point your domain at your home</div>
-          <div className="guide-text">At the company that runs your domain's DNS (Cloudflare, your registrar, ...), add a record like this:</div>
-          <dl className="cf-fields">
-            <dt>Type</dt>
-            <dd><code className="code-chip">A</code></dd>
-            <dt>Name</dt>
-            <dd><code className="code-chip">{sub}</code><span className="muted">the part in front of your domain</span></dd>
-            <dt>Value</dt>
-            <dd><span className="muted">Your home's public IP address. Search "what is my IP" on a device at home to see it.</span></dd>
-            <dt>Proxy</dt>
-            <dd><span className="muted">On Cloudflare, set it to <b>DNS only</b> (grey cloud)</span></dd>
-          </dl>
-          <ul className="guide-tips">
-            <li>If your home's IP address changes now and then, you also need a dynamic DNS updater, or the record goes stale. The Cloudflare Tunnel avoids this.</li>
-          </ul>
-        </li>
-        <li>
-          <div className="guide-title">Open two ports on your router</div>
-          <div className="guide-text">In your router's settings, usually under <b>Port forwarding</b> or <b>Virtual server</b>, send these to the computer that runs your proxy:</div>
-          <dl className="cf-fields">
-            <dt>80 TCP</dt>
-            <dd><span className="muted">Lets the proxy prove it owns the domain to get its HTTPS certificate</span></dd>
-            <dt>443 TCP</dt>
-            <dd><span className="muted">HTTPS, what your apps use</span></dd>
-          </dl>
-          <ul className="guide-tips">
-            <li>If the address your router shows for its internet side differs from your public IP, your provider shares one address between homes (CGNAT) and ports can't be opened. Use the Cloudflare Tunnel instead.</li>
-          </ul>
-        </li>
-        <li>
-          <div className="guide-title">Send the domain to this server</div>
-          <div className="guide-text">Where does your proxy run?</div>
-          <div className="segmented" role="group" aria-label="Where the proxy runs" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
+    <ol className="guide">
+      <li>
+        <div className="guide-title">Your domain</div>
+        <input id="outside-address" className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="media.example.com"
+          inputMode="url" autoComplete="off" spellCheck={false} maxLength={512} aria-label="Your domain" />
+      </li>
+      <li>
+        <div className="guide-title">Point it at your home</div>
+        <div className="guide-text">Add this record where your domain's DNS is managed:</div>
+        <dl className="cf-fields">
+          <dt>Type</dt>
+          <dd className="mono">A</dd>
+          <dt>Name</dt>
+          <dd className="mono">{sub}</dd>
+          <dt>Value</dt>
+          <dd className="muted">Your home's public IP address</dd>
+          <dt>Proxy</dt>
+          <dd className="muted">DNS only, if it's on Cloudflare</dd>
+        </dl>
+        <More>
+          <li>To see your public IP address, search "what is my IP" on a device at home.</li>
+          <li>If that address changes now and then, the record needs a dynamic DNS updater. The Cloudflare Tunnel avoids this.</li>
+        </More>
+      </li>
+      <li>
+        <div className="guide-title">Open ports 80 and 443</div>
+        <div className="guide-text">In your router's <b>Port forwarding</b> settings, send TCP ports 80 and 443 to the computer that runs your proxy.</div>
+        <More>
+          <li>Port 80 lets the proxy get its HTTPS certificate; 443 is what your apps use.</li>
+          <li>If your router's internet address differs from your public IP, your provider shares it between homes and ports can't be opened. Use the Cloudflare Tunnel instead.</li>
+        </More>
+      </li>
+      <li>
+        <div className="guide-title">Add it to your proxy</div>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <span className="guide-text">Your proxy runs on</span>
+          <div className="segmented small stack-narrow" role="group" aria-label="Where the proxy runs">
             <button type="button" aria-pressed={place === 'docker'} onClick={() => setPlace('docker')}>This computer, in Docker</button>
             <button type="button" aria-pressed={place === 'host'} onClick={() => setPlace('host')}>This computer</button>
             <button type="button" aria-pressed={place === 'other'} onClick={() => setPlace('other')}>Another computer</button>
           </div>
-          {place === 'other' && (
-            <div className="guide-text">Use this computer's address on your home network in place of <b>{'<this computer\'s address>'}</b>, for example 192.168.1.20. Your router's list of devices shows it.</div>
-          )}
-          {place === 'docker' && (
-            <ul className="guide-tips">
-              <li>If your proxy's log says it can't find host.docker.internal (usual on Linux), add <code className="code-chip">extra_hosts: ["host.docker.internal:host-gateway"]</code> to the proxy's service in its compose file and recreate it.</li>
-            </ul>
-          )}
-          <div className="guide-text">
-            {typed ? <>This is filled in for <b>{typed}</b>. </> : <>Enter your domain in step 1 and this fills it in. </>}
-            Copy it into your proxy's configuration:
-          </div>
-          <div className="snippet">
-            <div className="snippet-head">
-              <div className="segmented" role="group" aria-label="Proxy">
-                <button type="button" aria-pressed={kind === 'caddy'} onClick={() => setKind('caddy')}>Caddy</button>
-                <button type="button" aria-pressed={kind === 'nginx'} onClick={() => setKind('nginx')}>Nginx</button>
-              </div>
-              <CopyButton text={snippets[kind]} />
+        </div>
+        <div className="snippet">
+          <div className="snippet-head">
+            <div className="segmented small" role="group" aria-label="Proxy">
+              <button type="button" aria-pressed={kind === 'caddy'} onClick={() => setKind('caddy')}>Caddy</button>
+              <button type="button" aria-pressed={kind === 'nginx'} onClick={() => setKind('nginx')}>Nginx</button>
             </div>
-            <pre className="snippet-body">{snippets[kind]}</pre>
+            <CopyButton text={snippets[kind]} />
           </div>
-          <div className="guide-text">{reload[kind]}</div>
-        </li>
+          <pre className="snippet-body">{snippets[kind]}</pre>
+        </div>
+        <div className="guide-text">
+          {kind === 'caddy'
+            ? <>Add it to your Caddyfile and reload Caddy. It gets the HTTPS certificate by itself.</>
+            : <>Add it as a site, reload Nginx, then run <span className="mono">certbot --nginx -d {domain}</span> for HTTPS.</>}
+        </div>
+        <More>
+          {kind === 'caddy' && <li>Caddy in Docker reloads with <span className="mono">docker exec &lt;container&gt; caddy reload --config /etc/caddy/Caddyfile</span>.</li>}
+          {place === 'docker' && <li>If the proxy can't find host.docker.internal (usual on Linux), add <span className="mono">extra_hosts: ["host.docker.internal:host-gateway"]</span> to its compose service and recreate it.</li>}
+          {place === 'other' && <li>Replace &lt;this computer's address&gt; with this computer's home network address, for example 192.168.1.20.</li>}
+          <li>A new DNS record can take a few minutes to be seen everywhere.</li>
+        </More>
+      </li>
+      {showCheck && (
         <li>
-          <div className="guide-title">Check that it works</div>
-          <div className="guide-text">
-            Select <b>Check and use</b> below. The server calls itself through the internet to make sure it's really reachable. If it fails, the message says which part to look at: the DNS record, the router, the certificate, or the proxy's configuration. A new DNS record can take a few minutes to be seen everywhere.
-          </div>
-          <div className="guide-text">When it says <b>It works</b>, your apps get the address automatically. In Halo, sign in with the address it shows, ending in <b>/halo</b>.</div>
+          <div className="guide-title">Check your address</div>
+          <CheckStep view={view} address={address} setAddress={setAddress} onChanged={onChanged} withField={false} />
         </li>
-      </ol>
-    </section>
+      )}
+    </ol>
   )
 }
 
-function AddressBox({ view, address, setAddress, onChanged, fieldAbove }: {
-  view: OutsideView
-  address: string
-  setAddress: (a: string) => void
-  onChanged: (v: OutsideView) => void
-  /** The domain is typed in the guide above (proxy setup), so this box only checks it. */
-  fieldAbove: boolean
-}) {
+/** The working address, once one is checked: what apps get, with the guide folded away below it. */
+function AddressBox({ view, onChanged, onChange }: { view: OutsideView; onChanged: (v: OutsideView) => void; onChange: () => void }) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<OutsideCheckResult | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [editing, setEditing] = useState(!view.outsideUrl)
-  useEffect(() => setEditing(!view.outsideUrl), [view.outsideUrl])
+  const tunnelDown = view.mode === 'tunnel' && view.tunnel.state !== 'connected'
+  const state = tunnelDown ? TUNNEL_STATE[view.tunnel.state] : { label: 'Working', tone: 'ok' }
 
-  const check = async (e?: FormEvent) => {
-    e?.preventDefault()
+  const checkAgain = async () => {
     setBusy(true)
     setError(null)
     setResult(null)
     try {
-      const res = await api<{ result: OutsideCheckResult; view: OutsideView }>('/outside/check', { body: { address: address.trim() || view.outsideUrl } })
+      const res = await api<{ result: OutsideCheckResult; view: OutsideView }>('/outside/check', { body: { address: view.outsideUrl } })
       setResult(res.result)
       onChanged(res.view)
     } catch (err) {
@@ -325,57 +356,31 @@ function AddressBox({ view, address, setAddress, onChanged, fieldAbove }: {
     }
   }
 
-  const forget = async () => onChanged(await api<OutsideView>('/outside/address', { method: 'DELETE' }))
-
   return (
     <section className="box">
       <div className="box-head">
         <h2>Your address</h2>
-        {view.outsideUrl && !editing && <Status tone="ok" label="Working" />}
+        <Status tone={state.tone} label={state.label} />
       </div>
-      {view.outsideUrl && !editing ? (
-        <>
-          <dl className="dl">
-            <dt>Address</dt>
-            <dd className="row" style={{ gap: 8 }}><span className="mono" style={{ fontSize: 12.5 }}>{view.outsideUrl}</span><CopyButton text={view.outsideUrl} /></dd>
-            <dt>Halo</dt>
-            <dd className="row" style={{ gap: 8 }}><span className="mono" style={{ fontSize: 12.5 }}>{view.outsideUrl}/halo</span><CopyButton text={`${view.outsideUrl}/halo`} /></dd>
-          </dl>
-          {result?.ok && <div className="box-body"><div className="notice ok" role="status">It works. Your apps now get this address, and Halo can sign in with it from anywhere.</div></div>}
-          {result && !result.ok && <div className="box-body"><div className="notice error" role="alert">{result.message}</div></div>}
-          {error && <div className="box-body"><div className="notice error" role="alert">{error}</div></div>}
-          <div className="box-foot end">
-            <button type="button" className="link-btn danger" onClick={() => void forget()}>Forget</button>
-            <button type="button" className="btn" onClick={() => {
-              setAddress(view.outsideUrl.replace(/^https?:\/\//, ''))
-              setEditing(true)
-              if (fieldAbove) requestAnimationFrame(() => document.getElementById('outside-address')?.focus())
-            }}>Change</button>
-            <button type="button" className="btn primary" disabled={busy} onClick={() => void check()}><I.Refresh size={14} />{busy ? 'Checking…' : 'Check again'}</button>
-          </div>
-        </>
-      ) : (
-        <form onSubmit={check}>
-          <div className="box-body form" style={{ gap: 10 }}>
-            {fieldAbove ? (
-              <div className="guide-text">
-                {address.trim() ? <>Domain: <b className="mono">{address.trim()}</b> (from step 1)</> : <>Enter your domain in step 1 first.</>}
-              </div>
-            ) : (
-              <>
-                <label className="label" htmlFor="outside-address">Domain</label>
-                <input id="outside-address" className="input mono" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="media.example.com" inputMode="url" autoComplete="off" spellCheck={false} maxLength={512} />
-              </>
-            )}
-            {result && !result.ok && <div className="notice error" role="alert">{result.message}</div>}
-            {error && <div className="notice error" role="alert">{error}</div>}
-          </div>
-          <div className="box-foot end">
-            {view.outsideUrl && <button type="button" className="btn" onClick={() => setEditing(false)}>Cancel</button>}
-            <button type="submit" className="btn primary" disabled={busy || !address.trim()}>{busy ? 'Checking…' : 'Check and use'}</button>
-          </div>
-        </form>
+      <dl className="dl">
+        <dt>Address</dt>
+        <dd className="row" style={{ gap: 8 }}><span className="mono" style={{ fontSize: 12.5 }}>{view.outsideUrl}</span><CopyButton text={view.outsideUrl} /></dd>
+        <dt>Halo</dt>
+        <dd className="row" style={{ gap: 8 }}><span className="mono" style={{ fontSize: 12.5 }}>{view.outsideUrl}/halo</span><CopyButton text={`${view.outsideUrl}/halo`} /></dd>
+      </dl>
+      {(result || error || view.tunnel.error) && (
+        <div className="box-body">
+          {result?.ok && <div className="notice ok" role="status">It works. Your apps get this address, and Halo can sign in with it from anywhere.</div>}
+          {result && !result.ok && <div className="notice error" role="alert">{result.message}</div>}
+          {error && <div className="notice error" role="alert">{error}</div>}
+          {!result && !error && view.mode === 'tunnel' && view.tunnel.error && <div className="notice error" role="status">{view.tunnel.error}</div>}
+        </div>
       )}
+      <div className="box-foot end">
+        <button type="button" className="link-btn danger" onClick={() => void api<OutsideView>('/outside/address', { method: 'DELETE' }).then(onChanged)}>Forget</button>
+        <button type="button" className="btn" onClick={onChange}>Change</button>
+        <button type="button" className="btn primary" disabled={busy} onClick={() => void checkAgain()}><I.Refresh size={14} />{busy ? 'Checking…' : 'Check again'}</button>
+      </div>
     </section>
   )
 }
@@ -385,32 +390,51 @@ export function OutsidePage() {
   const [view, setView] = useState<OutsideView | null>(null)
   const [address, setAddress] = useState(prefill)
   const [error, setError] = useState<string | null>(null)
+  /** Set up already: the guide stays folded unless opened, or the address is being changed. */
+  const [open, setOpen] = useState(false)
+  const [changing, setChanging] = useState(false)
   const watching = view?.mode === 'tunnel' && view.tunnel.tokenSet
   const live = useData(() => api<OutsideView>('/outside'), [], watching ? 3_000 : undefined)
   useEffect(() => {
     if (live.data) setView(live.data)
   }, [live.data])
-  // Start the guide's domain field from the address already in use, once.
+  // Start the domain field from the address already in use, once.
   const savedUrl = view?.outsideUrl ?? ''
   useEffect(() => {
-    if (savedUrl) setAddress((a) => a || savedUrl.replace(/^https?:\/\//, ''))
+    if (savedUrl) setAddress((a) => a || bare(savedUrl))
   }, [savedUrl])
+
+  const update = (v: OutsideView) => {
+    setView(v)
+    if (v.outsideUrl !== view?.outsideUrl) {
+      setChanging(false)
+      setOpen(false)
+    }
+  }
 
   const pick = async (mode: OutsideMode) => {
     if (mode === view?.mode) return
     setError(null)
+    setChanging(false)
+    setOpen(false)
     try {
-      setView(await api<OutsideView>('/outside/mode', { method: 'PUT', body: { mode } }))
+      const v = await api<OutsideView>('/outside/mode', { method: 'PUT', body: { mode } })
+      setView(v)
+      setAddress(bare(v.outsideUrl))
     } catch (err) {
       setError(errorText(err))
     }
   }
 
+  const working = !!view?.outsideUrl && !changing
+  const guideOpen = !working || open
+  const title = view?.mode === 'tunnel' ? 'Cloudflare Tunnel' : 'Your own reverse proxy'
+
   return (
     <>
       <header className="page-head">
         <h1>Outside access</h1>
-        <p>Reach this server from anywhere, at your own domain, with HTTPS. Halo, Last Music Player and Subsonic apps then work away from home too.</p>
+        <p>Reach this server from anywhere at your own domain, with HTTPS.</p>
       </header>
       {(live.error || error) && <div className="notice error" role="alert">{live.error ?? error}</div>}
       {view && (
@@ -419,9 +443,27 @@ export function OutsidePage() {
             <h2>How it's reached</h2>
             <div className="box-body"><ModeChoice view={view} onPick={(m) => void pick(m)} /></div>
           </section>
-          {view.mode === 'tunnel' && <TunnelBox view={view} onChanged={setView} />}
-          {view.mode === 'proxy' && <ProxyBox address={address} setAddress={setAddress} port={publishedPort(view.port)} />}
-          {view.mode !== 'off' && <AddressBox view={view} address={address} setAddress={setAddress} onChanged={setView} fieldAbove={view.mode === 'proxy'} />}
+          {view.mode !== 'off' && working && (
+            <AddressBox view={view} onChanged={update} onChange={() => { setChanging(true); requestAnimationFrame(() => document.getElementById('outside-address')?.focus()) }} />
+          )}
+          {view.mode !== 'off' && (
+            <section className="box">
+              <div className={`box-head${guideOpen ? '' : ' solo'}`}>
+                {working ? (
+                  <button type="button" className="disclosure" aria-expanded={guideOpen} onClick={() => setOpen(!open)}>
+                    <span className="more-chevron" aria-hidden="true"><I.Up size={14} /></span>Setup steps · {title}
+                  </button>
+                ) : (
+                  <h2>{title}</h2>
+                )}
+                {view.mode === 'tunnel' && view.tunnel.tokenSet && !working && <Status {...TUNNEL_STATE[view.tunnel.state]} />}
+                {changing && <button type="button" className="btn small" onClick={() => setChanging(false)}>Cancel</button>}
+              </div>
+              {guideOpen && (view.mode === 'tunnel'
+                ? <TunnelSteps view={view} address={address} setAddress={setAddress} onChanged={update} showCheck={!working} />
+                : <ProxySteps view={view} address={address} setAddress={setAddress} onChanged={update} showCheck={!working} />)}
+            </section>
+          )}
         </>
       )}
     </>
