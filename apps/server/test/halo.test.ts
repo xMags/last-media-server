@@ -73,12 +73,12 @@ async function setup() {
   }) as typeof fetch
 
   const halo = new Hono().route('/halo', haloRoutes(s.deps, { linkFetch, memberFetch }))
-  const call = async (path: string, init: { bearer?: string; method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<TestResponse> =>
+  const call = async (path: string, init: { bearer?: string; method?: string; body?: unknown; headers?: Record<string, string>; peer?: string } = {}): Promise<TestResponse> =>
     halo.request(`http://lms.test/halo${path}`, {
       method: init.method ?? (init.body === undefined ? 'GET' : 'PUT'),
       headers: { host: 'lms.test', ...init.headers, ...(init.bearer && { authorization: `Bearer ${init.bearer}` }), ...(init.body !== undefined && { 'content-type': 'application/json' }) },
       ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
-    })
+    }, { incoming: { socket: { remoteAddress: init.peer ?? '127.0.0.1', remotePort: 50000, remoteFamily: 'IPv4' } } })
   return { ...ctx, db, member, memberRow, token, call, linkAsked, memberAsked }
 }
 
@@ -91,6 +91,8 @@ describe('Halo account API', () => {
     expect((await (await call('/auth/config', { headers: forwarded })).json()).issuer).toBe('http://lms.test/oidc')
     setSettings(db, { behindProxy: true })
     expect((await (await call('/auth/config', { headers: forwarded })).json()).issuer).toBe('https://media.example.com/oidc')
+    // Even then, not from a client that reached the server directly from the internet.
+    expect((await (await call('/auth/config', { headers: forwarded, peer: '203.0.113.9' })).json()).issuer).toBe('http://lms.test/oidc')
     expect((await call('/health')).status).toBe(200)
   })
 

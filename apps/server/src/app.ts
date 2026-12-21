@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { getRequestListener } from '@hono/node-server'
-import { Hono } from 'hono'
+import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { secureHeaders } from 'hono/secure-headers'
 import { attentionRoutes, metadataRoutes } from './admin/attention.js'
@@ -69,6 +69,11 @@ export function createApp(deps: AppDeps) {
   app.route('/media', mediaRoutes(deps))
   app.route('/addon', addonRoutes(deps))
   app.route('/v1', providerRoutes(deps))
+  // Bodies are capped before anything reads them: Subsonic form posts are small, Halo's
+  // library and watch history syncs larger.
+  const tooLarge = (c: Context) => c.json({ code: 'too_large', message: 'The request is too large.' }, 413)
+  app.use('/rest/*', bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }))
+  app.use('/halo/*', bodyLimit({ maxSize: 8 * 1024 * 1024, onError: tooLarge }))
   app.route('/rest', subsonicRoutes(deps))
   app.route('/halo', haloRoutes(deps))
 

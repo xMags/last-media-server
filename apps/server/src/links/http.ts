@@ -34,11 +34,32 @@ export function isPrivateAddress(ip: string): boolean {
       return (addr & mask) === (v4ToInt(net) & mask)
     })
   }
-  const lower = ip.toLowerCase()
-  if (lower === '::1' || lower === '::') return true
-  if (/^f[cd]/.test(lower) || /^fe[89ab]/.test(lower)) return true
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower)
-  return mapped ? isPrivateAddress(mapped[1]!) : false
+  const groups = expandV6(ip)
+  if (!groups) return false
+  if (groups.every((g) => g === 0) || (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1)) return true
+  if ((groups[0]! & 0xfe00) === 0xfc00 || (groups[0]! & 0xffc0) === 0xfe80) return true
+  // An IPv4 address inside IPv6 (::ffff:a.b.c.d, which URLs rewrite to ::ffff:7f00:1, or the old ::a.b.c.d) is judged as IPv4.
+  if (groups.slice(0, 5).every((g) => g === 0) && (groups[5] === 0xffff || groups[5] === 0)) {
+    return isPrivateAddress(`${groups[6]! >> 8}.${groups[6]! & 255}.${groups[7]! >> 8}.${groups[7]! & 255}`)
+  }
+  return false
+}
+
+/** The eight 16-bit groups of an IPv6 address, with :: and a dotted IPv4 tail expanded; null if it isn't one. */
+function expandV6(ip: string): number[] | null {
+  if (isIP(ip) !== 6) return null
+  let text = ip.toLowerCase().replace(/%.*$/, '')
+  const v4 = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text)
+  if (v4) {
+    const [a, b, c, d] = v4.slice(1).map(Number) as [number, number, number, number]
+    text = `${text.slice(0, v4.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`
+  }
+  const [head, tail] = text.split('::') as [string, string | undefined]
+  const left = head ? head.split(':') : []
+  const right = tail ? tail.split(':') : []
+  const fill = tail === undefined ? [] : Array<string>(8 - left.length - right.length).fill('0')
+  const all = [...left, ...fill, ...right]
+  return all.length === 8 ? all.map((g) => parseInt(g, 16)) : null
 }
 
 export type Resolve = (host: string) => Promise<string[]>

@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import type { SetupCode } from './auth/setupCode.js'
 import { trustsProxy } from './config/settings.js'
-import { clientAddress } from './http/clientAddress.js'
+import { clientAddress, isPrivateAddress } from './http/clientAddress.js'
 import type { UserRow } from './auth/sessions.js'
 import type { Env } from './config/env.js'
 import type { Db } from './db/client.js'
@@ -51,13 +51,26 @@ export interface AppEnv {
   }
 }
 
+/** The address of whatever connected to us: the client, or the owner's proxy or tunnel. */
+function peerAddress(c: Context): string {
+  try {
+    return getConnInfo(c).remote.address ?? 'unknown'
+  } catch {
+    // Not a real socket; keep 'unknown'.
+    return 'unknown'
+  }
+}
+
 /** Where the request came from: the connection's address, or the proxy's report of it when the owner says there is one. */
 export function clientIp(c: Context, deps: Pick<AppDeps, 'db'>): string {
-  let peer = 'unknown'
-  try {
-    peer = getConnInfo(c).remote.address ?? 'unknown'
-  } catch {
-    // Not a real socket (tests); keep 'unknown'.
-  }
-  return clientAddress(peer, c.req.header('x-forwarded-for'), trustsProxy(deps.db))
+  return clientAddress(peerAddress(c), c.req.header('x-forwarded-for'), trustsProxy(deps.db))
+}
+
+/**
+ * Whether this request's X-Forwarded-Host and -Proto count: the owner says a proxy
+ * or tunnel sits in front, and the request came through it (a home-network peer),
+ * not straight from the internet. The same rule as clientIp.
+ */
+export function forwardedTrusted(c: Context, deps: Pick<AppDeps, 'db'>): boolean {
+  return trustsProxy(deps.db) && isPrivateAddress(peerAddress(c))
 }

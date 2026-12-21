@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { checkOrigin, checkProof, normalizeOrigin } from '../src/outside/check.js'
 import { TunnelRunner, explainTunnelError, parseTunnelToken } from '../src/outside/tunnel.js'
 import { silentLogger } from '../src/log.js'
+import { setSettings } from '../src/config/settings.js'
 import { type TunnelSpawn, makeServer } from './helpers.js'
 
 const TUNNEL_ID = '6ff42ae2-765d-4adf-8112-31c55c1551ef'
@@ -235,7 +236,9 @@ describe('outside access in the console', () => {
   it('treats a server set up with an address and no mode as behind its own proxy', async () => {
     const s = makeServer()
     const cookie = await s.claim()
-    await s.request('/api/settings', { method: 'PATCH', body: { outsideUrl: 'https://old.example.com' }, cookie })
+    // Older servers kept the address as a plain setting; the settings form no longer takes it.
+    expect((await s.request('/api/settings', { method: 'PATCH', body: { outsideUrl: 'https://old.example.com' }, cookie })).status).toBe(400)
+    setSettings(s.deps.db, { outsideUrl: 'https://old.example.com' })
     s.deps.outside.resume()
     expect(await (await s.request('/api/outside', { cookie })).json()).toMatchObject({ mode: 'proxy', outsideUrl: 'https://old.example.com' })
   })

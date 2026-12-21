@@ -9,7 +9,7 @@ import type { PasswordSignIn } from '../auth/passwordSignIn.js'
 import { getSetting, trustsProxy } from '../config/settings.js'
 import type { Db } from '../db/client.js'
 import { users } from '../db/schema.js'
-import { clientAddress } from '../http/clientAddress.js'
+import { clientAddress, isPrivateAddress } from '../http/clientAddress.js'
 import type { Logger } from '../log.js'
 import { OidcStore } from './adapter.js'
 import { PAGE_HEADERS, confirmPage, messagePage, signInPage, signOutPage } from './pages.js'
@@ -149,7 +149,9 @@ export class SignInService {
   /** Handles a request under /oidc. */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const behindProxy = trustsProxy(this.deps.db)
-    const origin = requestOrigin(req.headers, Boolean((req.socket as TLSSocket).encrypted), behindProxy)
+    // Forwarded host and scheme only from the owner's proxy or tunnel, never straight from the internet.
+    const viaProxy = behindProxy && isPrivateAddress(req.socket.remoteAddress ?? '')
+    const origin = requestOrigin(req.headers, Boolean((req.socket as TLSSocket).encrypted), viaProxy)
     if (!origin) {
       res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end('Bad request')
       return

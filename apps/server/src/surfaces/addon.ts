@@ -5,8 +5,8 @@ import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from 'drizzle-orm'
 import { Hono, type Context } from 'hono'
 import { visibleLibraryIds } from '../auth/access.js'
 import { resolveKey } from '../auth/keys.js'
-import { getSetting, trustsProxy } from '../config/settings.js'
-import type { AppDeps } from '../context.js'
+import { getSetting } from '../config/settings.js'
+import { type AppDeps, forwardedTrusted } from '../context.js'
 import { episodes, libraries, mediaFiles, subtitles, titles } from '../db/schema.js'
 import { type ProbeInfo, qualityLabel } from '../library/probe.js'
 import { catalogExtraProblem } from '../links/service.js'
@@ -104,7 +104,7 @@ export function addonRoutes(deps: AppDeps) {
   const unauthorized = (c: Context) => c.json({ err: 'This add-on address is no longer valid. Get a new one from your server.' }, 401)
 
   /** Artwork addresses on this server, under the same key, for a title's pictures. */
-  const artFor = (c: Context, t: TitleRow) => (file: string) => `${publicOrigin(c, trustsProxy(deps.db))}/addon/${encodeURIComponent(c.req.param('key') ?? '')}/art/${t.publicId}/${file}`
+  const artFor = (c: Context, t: TitleRow) => (file: string) => `${publicOrigin(c, forwardedTrusted(c, deps))}/addon/${encodeURIComponent(c.req.param('key') ?? '')}/art/${t.publicId}/${file}`
 
   /** Titles that have at least one file someone can play. */
   const playable = sql`exists (select 1 from ${mediaFiles} where ${mediaFiles.titleId} = ${titles.id} and ${mediaFiles.status} != 'ignored')`
@@ -330,7 +330,7 @@ export function addonRoutes(deps: AppDeps) {
     const type = c.req.param('type') as StremioType
     const rawId = c.req.param('id').replace(/\.json$/, '')
     const files = filesFor(a.libIds, type, rawId)
-    const origin = publicOrigin(c, trustsProxy(deps.db))
+    const origin = publicOrigin(c, forwardedTrusted(c, deps))
     const sid = serverId(deps.secret)
     const name = getSetting(db, 'serverName')
     const streams = files.map((f) => {
@@ -364,8 +364,8 @@ export function addonRoutes(deps: AppDeps) {
     const type = c.req.param('type') as StremioType
     const rawId = (c.req.param('id') ?? '').replace(/\.json$/, '')
     const files = filesFor(a.libIds, type, rawId)
-    const own = subtitleList(publicOrigin(c, trustsProxy(deps.db)), a.key.publicId, files.map((f) => f.id))
-    const linked = rawId.startsWith('lms:') || ownFilesOnly(c) ? [] : await deps.links.addonSubtitles(type, rawId, c.req.param('extra'))
+    const own = subtitleList(publicOrigin(c, forwardedTrusted(c, deps)), a.key.publicId, files.map((f) => f.id))
+    const linked = rawId.startsWith('lms:') || ownFilesOnly(c) ? [] : await deps.links.addonSubtitles(type, rawId, parseExtra(c.req.param('extra')))
     return c.json({ subtitles: [...own, ...linked] })
   }
   /**

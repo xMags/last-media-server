@@ -8,6 +8,9 @@ import { requireOwner } from './middleware.js'
 
 const Body = z.record(z.string(), z.unknown())
 
+/** Set only through the Outside page (admin/outside.ts), which checks an address works before keeping it. */
+const OUTSIDE_ONLY = new Set<string>(['outsideMode', 'outsideUrl'])
+
 export function settingsRoutes(deps: AppDeps) {
   const app = new Hono<AppEnv>()
   app.use('*', requireOwner(deps))
@@ -24,6 +27,7 @@ export function settingsRoutes(deps: AppDeps) {
     const body = await readJson(c, Body)
     const unknown = Object.keys(body).filter((k) => !(k in SETTINGS))
     if (unknown.length) throw new ApiError(400, 'unknown_setting', `Unknown setting: ${unknown.join(', ')}`)
+    if (Object.keys(body).some((k) => OUTSIDE_ONLY.has(k))) throw new ApiError(400, 'outside_setting', 'Change how the server is reached on the Outside access page.')
     try {
       setSettings(deps.db, body as Partial<Record<SettingKey, unknown>>)
     } catch (err) {

@@ -81,7 +81,8 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
   const app = createApp(deps)
   cleanups.unshift(() => void deps.outside.shutdown())
 
-  const request = async (pathname: string, init: { method?: string; body?: unknown; cookie?: string; headers?: Record<string, string> } = {}): Promise<TestResponse> => {
+  /** `peer` is the connecting address; tests come from this machine unless they say otherwise. */
+  const request = async (pathname: string, init: { method?: string; body?: unknown; cookie?: string; headers?: Record<string, string>; peer?: string } = {}): Promise<TestResponse> => {
     const headers: Record<string, string> = { host: 'lms.test', ...init.headers }
     if (init.body !== undefined) headers['content-type'] ??= 'application/json'
     if (init.cookie) headers.cookie = init.cookie
@@ -89,7 +90,7 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
       method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
       headers,
       body: init.body === undefined ? undefined : typeof init.body === 'string' ? init.body : JSON.stringify(init.body),
-    })
+    }, { incoming: { socket: { remoteAddress: init.peer ?? '127.0.0.1', remotePort: 50000, remoteFamily: 'IPv4' } } })
   }
 
   /** Claims the server and returns the owner's session cookie. */

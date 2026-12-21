@@ -2,8 +2,8 @@ import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { visibleLibraryIds } from '../auth/access.js'
 import { resolveKey } from '../auth/keys.js'
-import { getSetting, trustsProxy } from '../config/settings.js'
-import type { AppDeps } from '../context.js'
+import { getSetting } from '../config/settings.js'
+import { type AppDeps, forwardedTrusted } from '../context.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
 import { serveFile } from '../media/range.js'
@@ -137,7 +137,7 @@ export function providerRoutes(deps: AppDeps) {
     const libIds = auth(c)
     const q = (c.req.query('q') ?? '').trim().slice(0, 500)
     if (!q) return c.json({ results: [] })
-    const origin = publicOrigin(c, trustsProxy(deps.db))
+    const origin = publicOrigin(c, forwardedTrusted(c, deps))
     const own = searchTracks(db, libIds, q, 50).map((t) => trackJson(origin, t))
     const linked = (await deps.links.providerSearch(q)).flatMap(({ link, tracks }) => tracks.map((t) => linkedJson(origin, link, t)))
     return c.json({ results: merge(own, linked) })
@@ -148,7 +148,7 @@ export function providerRoutes(deps: AppDeps) {
     const src = c.req.query('sourceUrl')
     if (isForeign(src)) {
       const r = await deps.links.providerRelated(src)
-      const origin = publicOrigin(c, trustsProxy(deps.db))
+      const origin = publicOrigin(c, forwardedTrusted(c, deps))
       return c.json({ results: r ? merge([], r.tracks.map((t) => linkedJson(origin, r.link, t))) : [] })
     }
     const ref = parseSourceUrl(sid, src)
@@ -166,7 +166,7 @@ export function providerRoutes(deps: AppDeps) {
         picks.push(t)
       }
     }
-    const origin = publicOrigin(c, trustsProxy(deps.db))
+    const origin = publicOrigin(c, forwardedTrusted(c, deps))
     return c.json({ results: shuffle(picks).map((t) => trackJson(origin, t)) })
   })
 
@@ -178,7 +178,7 @@ export function providerRoutes(deps: AppDeps) {
     const libIds = auth(c)
     const { url } = await readJson(c, UrlBody)
     const ref = parseSourceUrl(sid, url)
-    const origin = publicOrigin(c, trustsProxy(deps.db))
+    const origin = publicOrigin(c, forwardedTrusted(c, deps))
     if (!ref && isForeign(url)) {
       const r = await deps.links.providerResolve(url)
       if (!r) throw notFound()
@@ -197,7 +197,7 @@ export function providerRoutes(deps: AppDeps) {
     const libIds = auth(c)
     const { url } = await readJson(c, UrlBody)
     const ref = parseSourceUrl(sid, url)
-    const origin = publicOrigin(c, trustsProxy(deps.db))
+    const origin = publicOrigin(c, forwardedTrusted(c, deps))
     if (!ref && isForeign(url)) {
       const r = await deps.links.providerImport(url)
       if (!r) throw notFound()
@@ -290,7 +290,7 @@ export function providerRoutes(deps: AppDeps) {
     const who = identity(c, 'artist')
     const artist = 'id' in who ? (who.id ? artistById(db, libIds, who.id) : undefined) : artistByName(db, libIds, who.name)
     if (!artist) throw notFound()
-    const origin = publicOrigin(c, trustsProxy(deps.db))
+    const origin = publicOrigin(c, forwardedTrusted(c, deps))
     const releases = albumsOfArtist(db, libIds, artist.id)
     const top = tracksOfArtist(db, libIds, artist.id, 10)
     const cover = releases.find((r) => r.hasCover)
@@ -317,7 +317,7 @@ export function providerRoutes(deps: AppDeps) {
     const which = identity(c, 'album')
     const album = 'id' in which ? (which.id ? albumById(db, libIds, which.id) : undefined) : albumByName(db, libIds, which.name)
     if (!album) throw notFound()
-    const origin = publicOrigin(c, trustsProxy(deps.db))
+    const origin = publicOrigin(c, forwardedTrusted(c, deps))
     return c.json({
       release: releaseJson(origin, album),
       tracks: tracksOfAlbum(db, libIds, album.id).map((t) => trackJson(origin, t)),

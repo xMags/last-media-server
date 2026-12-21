@@ -30,11 +30,12 @@ export function setupRoutes(deps: AppDeps) {
 
   app.post('/claim', async (c) => {
     const ip = clientIp(c, deps)
+    const body = await readJson(c, ClaimBody)
+    // Checked and counted with no await in between, so simultaneous guesses can't all pass.
     const wait = attempts.retryAfter(ip)
     if (wait > 0) {
       throw new ApiError(429, 'too_many_attempts', 'Too many attempts. Try again later.', { 'Retry-After': String(wait) })
     }
-    const body = await readJson(c, ClaimBody)
     if (ownerExists(deps)) throw new ApiError(409, 'already_claimed', 'This server already has an owner.')
     if (!deps.setupCode.matches(body.code)) {
       attempts.hit(ip)

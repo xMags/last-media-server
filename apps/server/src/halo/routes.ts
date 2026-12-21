@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, isNull, notInArray, sql } from 'drizzle-orm'
+import { and, asc, count, eq, isNull, notInArray, sql } from 'drizzle-orm'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
-import type { AppDeps } from '../context.js'
+import { type AppDeps, forwardedTrusted } from '../context.js'
 import { haloAddons, haloLibrary, haloSettings, haloWatchStates } from '../db/schema.js'
+import { ApiError } from '../http/errors.js'
 import { fetchJson } from '../links/http.js'
 import { addonRoutes, type OwnFilesOnly } from '../surfaces/addon.js'
 import { publicOrigin } from '../surfaces/common.js'
 import { haloAccessKey } from './accountKey.js'
-import { trustsProxy } from '../config/settings.js'
 import { HALO_CLIENT_ID, HALO_SCOPES, SignInService, requestOrigin } from '../oidc/service.js'
 import { HaloAuth, type HaloAuthVariables, type HaloUser } from './auth.js'
 import { parseManifest } from './core/addon/manifest.js'
@@ -62,17 +62,26 @@ const addonUrlsSchema = z
     }
   })
 
+/** Ceilings on what one member can store: far above real use, below what would fill the disk. */
+const MAX_SYNC_ROWS = 20_000
+/** Rows one member may keep in total, tombstones included; past it a sync is refused and rolled back. */
+const MAX_STORED_ROWS = 100_000
+
+function assertStoredWithin(n: number): void {
+  if (n > MAX_STORED_ROWS) throw new ApiError(413, 'too_many', 'This account has too much saved. Remove some items and try again.')
+}
+
 const librarySchema = z.array(
   z.object({
-    id: z.string().min(1),
-    type: z.string().min(1),
-    name: z.string().min(1),
-    poster: z.string().url().optional(),
+    id: z.string().min(1).max(512),
+    type: z.string().min(1).max(64),
+    name: z.string().min(1).max(512),
+    poster: z.string().url().max(2048).optional(),
     addedAt: z.number().int().positive(),
     removedAt: z.number().int().positive().optional(),
     updatedAt: z.number().int().positive(),
   }),
-)
+).max(MAX_SYNC_ROWS)
 
 // Known fields checked, unknown ones kept, so a newer app's settings survive.
 const settingsSchema = z.object({
@@ -93,17 +102,17 @@ const settingsSchema = z.object({
 
 const watchStatesSchema = z.array(
   z.object({
-    videoId: z.string().min(1),
-    itemId: z.string().min(1),
+    videoId: z.string().min(1).max(512),
+    itemId: z.string().min(1).max(512),
     positionSec: z.number().min(0),
     durationSec: z.number().min(0),
     watched: z.boolean(),
     name: z.string().min(1).max(512).optional(),
-    poster: z.string().url().optional(),
+    poster: z.string().url().max(2048).optional(),
     removedAt: z.number().int().positive().optional(),
     updatedAt: z.number().int().positive(),
   }),
-)
+).max(MAX_SYNC_ROWS)
 
 const addonPatchSchema = z.object({ hideCatalogs: z.boolean() })
 
@@ -163,7 +172,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
    */
   const everyone = async (c: Context, user: HaloUser): Promise<{ global: Effective[]; ctx: ResolveContext }> => {
     const key = haloAccessKey(db, deps.secret, user.rowId, deps.now())
-    const filesBase = `${publicOrigin(c, trustsProxy(deps.db))}/addon/${key}`
+    const filesBase = `${publicOrigin(c, forwardedTrusted(c, deps))}/addon/${key}`
     const linked = deps.links.addons()
     const linkedBases = linked.map(({ link }) => link.url)
     const dispatch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -220,7 +229,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
 
   // How this server signs people in: its own sign-in service, on the address Halo used to get here.
   app.get('/auth/config', (c) => {
-    const origin = requestOrigin(c.req.header(), new URL(c.req.url).protocol === 'https:', trustsProxy(db))
+    const origin = requestOrigin(c.req.header(), new URL(c.req.url).protocol === 'https:', forwardedTrusted(c, deps))
     if (!origin) return c.json({ error: 'bad request' }, 400)
     return c.json({ mode: 'oidc', issuer: SignInService.issuerFor(origin), clientId: HALO_CLIENT_ID, scopes: HALO_SCOPES })
   })
@@ -342,6 +351,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
           })
           .run()
       }
+      assertStoredWithin(tx.select({ n: count() }).from(haloLibrary).where(eq(haloLibrary.userId, userId)).get()?.n ?? 0)
     })
     return c.json(libraryOf(userId))
   })
@@ -394,6 +404,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
           })
           .run()
       }
+      assertStoredWithin(tx.select({ n: count() }).from(haloWatchStates).where(eq(haloWatchStates.userId, userId)).get()?.n ?? 0)
     })
     return c.json(liveWatchStates(userId))
   })

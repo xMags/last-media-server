@@ -33,6 +33,12 @@ export class FixedWindowLimiter {
     this.windows.set(key, { count: 1, resetAt: this.now() + this.windowMs })
   }
 
+  /** Takes back one hit, for an attempt that turned out fine. */
+  undo(key: string): void {
+    const w = this.current(key)
+    if (w && w.count > 0) w.count -= 1
+  }
+
   reset(key: string): void {
     this.windows.delete(key)
   }

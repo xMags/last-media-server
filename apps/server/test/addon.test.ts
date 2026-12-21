@@ -128,6 +128,9 @@ describe('Halo add-on', () => {
     await s.request('/api/outside/mode', { method: 'PUT', body: { mode: 'proxy' }, cookie })
     // The owner's proxy sets these headers; now they count.
     expect(await ask()).toMatch(/^https:\/\/evil\.test\/media\/f\//)
+    // But not from a client that connected directly from the internet.
+    const direct = await s.request(`/addon/${key}/stream/movie/tt1111111.json`, { peer: '203.0.113.9', headers: { host: 'media.example.com', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.test' } })
+    expect((await direct.json()).streams[0].url).toMatch(/^http:\/\/media\.example\.com\/media\/f\//)
   })
 
   it('hides libraries a member may not see', async () => {

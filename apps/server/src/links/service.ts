@@ -369,12 +369,15 @@ export class LinkedServices {
     return out.flat()
   }
 
-  async addonSubtitles(type: string, id: string, extra: string | undefined): Promise<z.infer<typeof Subtitle>[]> {
+  async addonSubtitles(type: string, id: string, extra: Record<string, string>): Promise<z.infer<typeof Subtitle>[]> {
+    if (catalogExtraProblem(extra)) return []
+    // Rebuilt from parsed pairs, each encoded, so nothing in it can change the add-on address's path or query.
+    const pairs = Object.entries(extra).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    const tail = pairs.length ? `/${pairs.join('&')}` : ''
     const out = await Promise.all(
       this.enabled('addon').map(async (link) => {
         const m = parseManifest(link)
         if (!m || !addonServes(m, 'subtitles', type, id)) return []
-        const tail = extra ? `/${extra.replace(/\.json$/, '')}` : ''
         const raw = await this.ask(link, `${link.url}/subtitles/${encodeURIComponent(type)}/${encodeURIComponent(id)}${tail}.json`)
         return each(Subtitle, (raw as { subtitles?: unknown } | null)?.subtitles, 200)
       }),
@@ -468,7 +471,15 @@ export class LinkedServices {
     const r = await this.providerResolve(sourceUrl)
     if (!r) return null
     const target = r.streamUrl ?? `${r.link.url}/v1/stream/remote?url=${encodeURIComponent(sourceUrl)}`
-    return withToken(target, this.token(r.link))
+    let url: URL
+    try {
+      url = new URL(target, r.link.url)
+    } catch {
+      return null
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    // The key goes only to the server it belongs to: a stream address on another host (a CDN, say) is passed as given.
+    return url.origin === new URL(r.link.url).origin ? withToken(url.toString(), this.token(r.link)) : url.toString()
   }
 
   /** An artwork address on a linked provider, for a path it handed out under /v1/artwork. */
