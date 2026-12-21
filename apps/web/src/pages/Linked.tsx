@@ -5,11 +5,11 @@ import * as I from '../icons'
 import { Link, navigate } from '../router'
 import { Confirm, Dialog, Field, Setting, useData } from '../ui'
 
-const STATUS: Record<LinkedService['status'], { label: string; chip: string }> = {
-  online: { label: 'Online', chip: 'ok' },
-  error: { label: 'Not responding', chip: 'bad' },
-  paused: { label: 'Off', chip: '' },
-  unknown: { label: 'Not checked', chip: '' },
+const STATUS: Record<LinkedService['status'], { label: string; tone: string }> = {
+  online: { label: 'Online', tone: 'ok' },
+  error: { label: 'Not responding', tone: 'bad' },
+  paused: { label: 'Off', tone: 'idle' },
+  unknown: { label: 'Not checked', tone: 'idle' },
 }
 
 /** What an add-on's resources and types are called in the console. */
@@ -21,22 +21,19 @@ const typeNames = (types: string[]) => types.map((t) => TYPES[t] ?? t)
 
 function StatusChip({ link }: { link: LinkedService }) {
   const s = STATUS[link.status]
-  return <span className={`chip ${s.chip}`}>{s.label}</span>
+  return <span className={`svc-status ${s.tone}`}><span className="svc-dot" aria-hidden="true" />{s.label}</span>
 }
 
-/** The add-on's own logo, or its first letter when it has none or the image fails. */
-function Logo({ link, size }: { link: LinkedService; size: number }) {
+/** The service's logo; a plain mark when it has none or the image doesn't load. */
+function Logo({ src, kind, size }: { src: string | null; kind: LinkedService['kind']; size: number }) {
   const [failed, setFailed] = useState(false)
-  const src = link.addon?.logo
-  const style = { width: size, height: size, fontSize: Math.round(size * 0.42) }
+  useEffect(() => setFailed(false), [src])
+  const style = { width: size, height: size }
   if (src && !failed) {
     return <img className="svc-logo" src={src} alt="" style={style} referrerPolicy="no-referrer" loading="lazy" onError={() => setFailed(true)} />
   }
-  return (
-    <span className="svc-logo svc-logo-empty" style={style} aria-hidden="true">
-      {link.kind === 'provider' ? <I.Share size={Math.round(size * 0.45)} /> : (link.name.trim()[0] ?? '?').toUpperCase()}
-    </span>
-  )
+  const Mark = kind === 'provider' ? I.Music : I.Blocks
+  return <span className="svc-logo svc-logo-empty" style={style} aria-hidden="true"><Mark size={Math.round(size * 0.5)} /></span>
 }
 
 function LinkDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
@@ -147,14 +144,18 @@ function ServiceTable({ group, onToggle, onOrder }: { group: LinkedService[]; on
                   </td>
                   <th scope="row">
                     <span className="svc-cell">
-                      <Logo link={l} size={32} />
+                      <Logo src={l.logo} kind={l.kind} size={38} />
                       <span className="svc-cell-text">
                         <Link to={`/linked/${l.id}`} className="svc-name">{l.name}</Link>
                         <span className="svc-meta">{l.addon?.version ? `v${l.addon.version}` : l.address}</span>
                       </span>
                     </span>
                   </th>
-                  <td>{addons ? (offers(l).join(' · ') || <span className="muted">Not read yet</span>) : 'Music provider'}</td>
+                  <td>
+                    {addons
+                      ? (offers(l).length ? <span className="svc-tags">{offers(l).map((o) => <span key={o} className="svc-tag">{o}</span>)}</span> : <span className="muted">Not read yet</span>)
+                      : <span className="svc-tags"><span className="svc-tag">Music</span></span>}
+                  </td>
                   {addons && <td className="num">{catalogs === 0 ? <span className="muted">None</span> : l.hideCatalogs ? <span className="muted">{catalogs} · off Home</span> : catalogs}</td>}
                   <td><StatusChip link={l} /></td>
                   <td><input type="checkbox" role="switch" className="switch" checked={l.enabled} aria-label={`Use ${l.name}`} onChange={(e) => onToggle(l, e.target.checked)} /></td>
@@ -290,6 +291,38 @@ function CatalogList({ catalogs }: { catalogs: Array<{ type: string; name: strin
   )
 }
 
+function LogoSetting({ link, onSaved }: { link: LinkedServiceDetail; onSaved: () => void }) {
+  const [value, setValue] = useState(link.customLogo ? (link.logo ?? '') : '')
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => setValue(link.customLogo ? (link.logo ?? '') : ''), [link.logo, link.customLogo])
+  const changed = value.trim() !== (link.customLogo ? link.logo : '') && value.trim() !== ''
+
+  const save = async (logo: string) => {
+    setError(null)
+    try {
+      await api(`/links/${link.id}`, { method: 'PATCH', body: { logo } })
+      onSaved()
+    } catch (err) {
+      setError(errorText(err))
+    }
+  }
+
+  const ownLogo = link.addon?.logo
+  const hint = error
+    ? <span role="alert" style={{ color: 'var(--danger)' }}>{error}</span>
+    : link.customLogo
+      ? <>Your own image. <button type="button" className="link-btn" style={{ padding: 0 }} onClick={() => void save('')}>{ownLogo ? "Use the add-on's logo" : 'Remove'}</button></>
+      : ownLogo ? 'The add-on provides one. Paste an image address to use another.' : "It doesn't provide one. Paste an image address to give it one, also in Halo."
+  return (
+    <Setting label="Logo" hint={hint} htmlFor="svc-logo">
+      <form className="row" style={{ gap: 8, flexWrap: 'nowrap', width: '100%' }} onSubmit={(e) => { e.preventDefault(); if (changed) void save(value.trim()) }}>
+        <input id="svc-logo" className="input mono" style={{ flex: 1, minWidth: 0 }} type="url" value={value} onChange={(e) => setValue(e.target.value)} placeholder="https://…/logo.png" maxLength={2048} />
+        <button type="submit" className="btn" disabled={!changed}>Save</button>
+      </form>
+    </Setting>
+  )
+}
+
 function NameSetting({ link, onSaved }: { link: LinkedServiceDetail; onSaved: () => void }) {
   const [name, setName] = useState(link.name)
   const [error, setError] = useState<string | null>(null)
@@ -361,7 +394,7 @@ export function LinkedDetailPage({ id }: { id: string }) {
     <>
       {back}
       <header className="svc-head">
-        <Logo link={link} size={56} />
+        <Logo src={link.logo} kind={link.kind} size={64} />
         <div className="svc-head-text">
           <h1>{link.name}</h1>
           <span className="svc-meta">{[addon ? 'Video add-on' : 'Music provider', facts?.version && `Version ${facts.version}`].filter(Boolean).join(' · ')}</span>
@@ -381,6 +414,7 @@ export function LinkedDetailPage({ id }: { id: string }) {
           </Setting>
         )}
         <NameSetting link={link} onSaved={reload} />
+        <LogoSetting link={link} onSaved={reload} />
         <Setting label="Address" hint={<span className="mono" style={{ overflowWrap: 'anywhere' }}>{link.address}</span>}>
           <span className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>
             {link.configureUrl && (

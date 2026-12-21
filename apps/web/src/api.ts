@@ -111,6 +111,9 @@ export interface LinkedService {
   position: number
   /** Add-ons: catalogues kept out of apps (off Halo's Home). */
   hideCatalogs: boolean
+  /** The logo to show: the owner's choice, else the add-on's own; null when there is neither. */
+  logo: string | null
+  customLogo: boolean
   /** Add-ons: what the manifest says about it; null for providers or before it was read. */
   addon: {
     version: string | null
