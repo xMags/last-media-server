@@ -73,6 +73,7 @@ const SSO_ERRORS: Record<string, string> = {
   expired: 'That sign-in took too long or started in another browser. Try again.',
   not_invited: "That account hasn't been invited to this server. Ask the owner for an invite link.",
   account_in_use: 'That account is already linked to someone else on this server.',
+  owner_password: 'The owner signs in here with a password. Your linked account is for apps.',
 }
 
 /** Reads and clears `?sso_error=` once, so a reload doesn't show it again. */

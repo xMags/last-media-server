@@ -105,6 +105,8 @@ export interface SsoConfig {
   haloRedirectUri: string
   /** The server address people type into Halo. */
   haloAddress: string
+  /** The owner's own provider account, for signing in to apps. */
+  ownerLink: { linked: boolean; email: string | null }
 }
 
 export interface InviteInfo { serverName: string; name: string; label: string; enabled: boolean }

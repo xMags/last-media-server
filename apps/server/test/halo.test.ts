@@ -119,6 +119,16 @@ describe('Halo account API', () => {
     expect((await call('/auth/me', { bearer: 'not.a.token' })).status).toBe(401)
   })
 
+  it('lets in the owner once they link their account', async () => {
+    const { db, call, token } = await setup()
+    const owner = db.select().from(users).where(eq(users.role, 'owner')).get()!
+    expect((await call('/auth/me', { bearer: await token({ sub: 'owner-sub' }) })).status).toBe(401)
+    db.insert(userIdentities).values({ userId: owner.id, issuer: ISSUER, subject: 'owner-sub', email: null, createdAt: new Date() }).run()
+    const me = await call('/auth/me', { bearer: await token({ sub: 'owner-sub' }) })
+    expect(me.status).toBe(200)
+    expect(await me.json()).toEqual({ id: owner.publicId, username: owner.name, isAdmin: false, createdAt: expect.any(Number) })
+  })
+
   it('lists the server files and the linked add-ons for everyone, without their addresses', async () => {
     const { call, token, db, memberRow } = await setup()
     const bearer = await token()

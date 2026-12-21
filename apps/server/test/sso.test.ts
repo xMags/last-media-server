@@ -162,6 +162,54 @@ describe('single sign-on setup', () => {
   })
 })
 
+/** The owner links their own provider account from Settings; returns where the server sent the browser. */
+async function linkOwner(s: ReturnType<typeof makeServer>, idp: ReturnType<typeof fakeProvider>, sub: string, cookie: string | undefined) {
+  const start = await s.request('/api/sso/start?link=owner', cookie ? { cookie } : {})
+  expect(start.status).toBe(302)
+  const location = start.headers.get('location') ?? ''
+  if (location.startsWith('/')) return location
+  const { query } = idp.authorize(location, sub)
+  // The provider's redirect is cross-site: the SameSite=Strict session cookie doesn't come back.
+  const back = await s.request(`/api/sso/callback${query}`, { cookie: flowCookie(start) })
+  expect(back.status).toBe(302)
+  expect(back.headers.get('set-cookie') ?? '').not.toMatch(/lms_session=/)
+  return back.headers.get('location')
+}
+
+describe('owner account link', () => {
+  it('links the signed-in owner, for apps only, and unlinks', async () => {
+    const { s, idp } = setup()
+    const owner = await s.claim()
+    await enable(s, owner)
+    expect((await (await s.request('/api/sso/config', { cookie: owner })).json()).ownerLink).toEqual({ linked: false, email: null })
+
+    expect(await linkOwner(s, idp, 'boss-sub', undefined)).toBe('/')
+    expect(await linkOwner(s, idp, 'boss-sub', owner)).toBe('/settings?sso_link=linked')
+    expect((await (await s.request('/api/sso/config', { cookie: owner })).json()).ownerLink).toEqual({ linked: true, email: 'boss-sub@example.com' })
+
+    // The console keeps the owner on their password.
+    expect(await signIn(s, idp, 'boss-sub')).toEqual({ location: '/?sso_error=owner_password', cookie: null })
+
+    expect((await s.request('/api/sso/link', { method: 'DELETE', cookie: owner })).status).toBe(204)
+    expect((await (await s.request('/api/sso/config', { cookie: owner })).json()).ownerLink).toEqual({ linked: false, email: null })
+  })
+
+  it("won't take an account a member already uses", async () => {
+    const { s, idp } = setup()
+    const owner = await s.claim()
+    await enable(s, owner)
+    const maya = await addMember(s, owner, 'Maya')
+    await signIn(s, idp, 'maya-sub', { invite: await invite(s, owner, maya.id) })
+    expect(await linkOwner(s, idp, 'maya-sub', owner)).toBe('/settings?sso_link=account_in_use')
+  })
+
+  it('needs the owner to unlink', async () => {
+    const { s } = setup()
+    await s.claim()
+    expect((await s.request('/api/sso/link', { method: 'DELETE' })).status).toBe(401)
+  })
+})
+
 describe('invite-only sign-in', () => {
   it('binds the account through the invite, then signs in with the provider alone', async () => {
     const { s, idp } = setup()

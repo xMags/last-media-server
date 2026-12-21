@@ -89,6 +89,51 @@ function ServerBox({ settings, onSaved }: { settings: Settings; onSaved: () => v
   )
 }
 
+/** How linking the owner's account ended, keyed by the code the server puts in `?sso_link=`. */
+const LINK_OUTCOMES: Record<string, { ok: boolean; text: string }> = {
+  linked: { ok: true, text: 'Your account is linked. In Halo, choose Use your own server, then Single sign-on.' },
+  disabled: { ok: false, text: 'Single sign-on is turned off. Turn it on and save first.' },
+  provider_unreachable: { ok: false, text: "Can't reach the sign-in provider right now. Try again in a minute." },
+  provider_refused: { ok: false, text: "The sign-in provider didn't confirm who you are. Try again." },
+  cancelled: { ok: false, text: 'Linking was cancelled.' },
+  expired: { ok: false, text: 'That took too long or started in another browser. Try again.' },
+  account_in_use: { ok: false, text: 'That account is already linked to a member. Use another account, or unlink it from the member first.' },
+}
+
+/** Reads and clears `?sso_link=` once, so a reload doesn't show it again. */
+function takeLinkOutcome(): { ok: boolean; text: string } | null {
+  const params = new URLSearchParams(window.location.search)
+  const code = params.get('sso_link')
+  if (!code) return null
+  window.history.replaceState(null, '', window.location.pathname)
+  return LINK_OUTCOMES[code] ?? { ok: false, text: "Linking didn't work. Try again." }
+}
+
+/** The owner's own provider account, so the owner can sign in to Halo like a member. */
+function OwnerLink({ config, onChanged }: { config: SsoConfig; onChanged: () => void }) {
+  const [error, setError] = useState<string | null>(null)
+  const unlink = async () => {
+    setError(null)
+    try {
+      await api('/sso/link', { method: 'DELETE' })
+      onChanged()
+    } catch (err) {
+      setError(errorText(err))
+    }
+  }
+  const { linked, email } = config.ownerLink
+  const hint = linked
+    ? `Linked${email ? ` to ${email}` : ''}. Sign in to Halo with Single sign-on. The console keeps your password.`
+    : `Link your ${config.label} account to sign in to Halo with it. The console keeps your password.`
+  return (
+    <Setting label="Your Halo sign-in" hint={error ? <span role="alert" style={{ color: 'var(--danger)' }}>{error}</span> : hint}>
+      {linked
+        ? <button type="button" className="btn" onClick={unlink}>Unlink</button>
+        : <a className="btn" href="/api/sso/start?link=owner">Link account</a>}
+    </Setting>
+  )
+}
+
 function SsoBox({ config, onSaved }: { config: SsoConfig; onSaved: () => void }) {
   const [enabled, setEnabled] = useState(config.enabled)
   const [issuer, setIssuer] = useState(config.issuer)
@@ -157,7 +202,7 @@ function SsoBox({ config, onSaved }: { config: SsoConfig; onSaved: () => void })
         <div className="setting">
           <div className="setting-text">
             <span>Halo</span>
-            <small>Members enter the first address in Halo under Use another server. Add the second to the Halo client as its redirect address.</small>
+            <small>Enter the first address in Halo under Use your own server. Add the second to the Halo client as its redirect address.</small>
           </div>
           <div className="setting-control" style={{ flexDirection: 'column', gap: 6 }}>
             <Secret value={config.haloAddress} />
@@ -165,6 +210,7 @@ function SsoBox({ config, onSaved }: { config: SsoConfig; onSaved: () => void })
           </div>
         </div>
       )}
+      {config.enabled && config.haloClientId && <OwnerLink config={config} onChanged={onSaved} />}
       <Footer error={error} savedAt={savedAt}><button type="submit" className="btn primary" disabled={busy}>{busy && enabled ? 'Checking provider…' : 'Save'}</button></Footer>
     </form>
   )
@@ -265,9 +311,15 @@ function AboutBox({ settings }: { settings: Settings }) {
 function SsoSection() {
   const { data, error, reload } = useData(() => api<SsoConfig>('/sso/config'))
   const [key, setKey] = useState(0)
+  const [outcome] = useState(takeLinkOutcome)
   useEffect(() => setKey((k) => k + 1), [data])
   if (error) return <div className="notice error">{error}</div>
-  return data ? <SsoBox key={key} config={data} onSaved={reload} /> : null
+  return (
+    <>
+      {outcome && <div className={`notice ${outcome.ok ? 'ok' : 'error'}`} role="status">{outcome.text}</div>}
+      {data && <SsoBox key={key} config={data} onSaved={reload} />}
+    </>
+  )
 }
 
 export function SettingsPage() {

@@ -38,7 +38,8 @@ import { MAX_LINE_MBPS, MAX_RUNTIME_SECONDS, MAX_SCREEN_HEIGHT, rankStreamResult
  * (apps/api/src/app.ts in the Halo repository) route for route; lookups and
  * ranking run Halo's own code (./core). Only what differs is written here:
  *
- * - Sign-in is the owner's provider, members only (./auth.ts).
+ * - Sign-in is the owner's provider: invited members, and the owner once
+ *   they link their account in the console (./auth.ts).
  * - The add-ons for everyone are this server's own files, then the add-ons
  *   the owner linked, in the console's order. The owner manages them in the
  *   console, so nobody is an administrator through Halo.

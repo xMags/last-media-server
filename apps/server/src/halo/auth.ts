@@ -12,7 +12,8 @@ import { userIdentities, users } from '../db/schema.js'
  * token it got as a bearer token. This server only checks that token: signed
  * by the provider's keys, issued by the provider members sign in with, meant
  * for the Halo client, and naming an account a member bound through an
- * invite. Nobody else gets in, and nothing is matched on email.
+ * invite, or the owner linked from the console. Nobody else gets in, and
+ * nothing is matched on email.
  */
 
 /** Scopes Halo asks the provider for. No groups: nobody is an administrator through Halo. */
@@ -71,7 +72,7 @@ export class HaloAuth {
     return this.keys.getKey
   }
 
-  /** The member a bearer token belongs to, or null for any token that does not pass every check. */
+  /** The member or owner a bearer token belongs to, or null for any token that does not pass every check. */
   async verify(token: string): Promise<HaloUser | null> {
     let signIn: HaloSignIn | null
     try {
@@ -99,11 +100,11 @@ export class HaloAuth {
       .innerJoin(users, eq(users.id, userIdentities.userId))
       .where(and(eq(userIdentities.issuer, signIn.issuer), eq(userIdentities.subject, subject)))
       .get()
-    if (!row || row.user.role !== 'member') return null
+    if (!row || (row.user.role !== 'member' && row.user.role !== 'owner')) return null
     return { rowId: row.user.id, publicId: row.user.publicId, name: row.user.name, createdAt: row.user.createdAt.getTime() }
   }
 
-  /** Rejects requests without a valid member token with Halo's own 401 answer. */
+  /** Rejects requests without a valid token with Halo's own 401 answer. */
   middleware(): MiddlewareHandler<{ Variables: HaloAuthVariables }> {
     return async (c, next) => {
       const header = c.req.header('authorization')
