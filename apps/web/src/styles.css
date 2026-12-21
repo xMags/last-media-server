@@ -349,6 +349,7 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .choice-radio { width: 14px; height: 14px; flex: none; border-radius: 999px; border: 1.5px solid var(--text-5); }
 .choice[aria-checked='true'] .choice-radio { border-color: var(--accent); background: radial-gradient(circle, var(--accent) 0 3.5px, transparent 4px); }
 .choice-text { font-size: 12.5px; color: var(--text-3); line-height: 1.45; }
+.choice-note { margin-top: auto; padding-top: 6px; font: 500 11.5px var(--mono); color: var(--text-2); overflow-wrap: anywhere; }
 .guide { list-style: none; margin: 0; padding: 4px 16px; counter-reset: guide; }
 .guide > li { position: relative; padding: 14px 0 14px 38px; border-bottom: 1px solid var(--rule); counter-increment: guide; display: flex; flex-direction: column; gap: 6px; }
 .guide > li:last-child { border-bottom: 0; }

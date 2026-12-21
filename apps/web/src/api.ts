@@ -163,6 +163,8 @@ export type OutsideMode = 'off' | 'tunnel' | 'proxy'
 export interface OutsideView {
   mode: OutsideMode
   outsideUrl: string
+  /** The checked address each way in keeps while another one is chosen. */
+  saved: { tunnel: string; proxy: string }
   tunnel: {
     state: 'off' | 'starting' | 'connected' | 'retrying' | 'failed'
     error: string | null

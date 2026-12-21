@@ -12,11 +12,17 @@ const TOKEN_KEY = 'internal.tunnelToken'
 const TOKEN_PURPOSE = 'tunnel-token'
 
 export type OutsideMode = 'off' | 'tunnel' | 'proxy'
+type WayIn = Exclude<OutsideMode, 'off'>
+
+/** Each way in keeps its own checked address, so switching between them pauses one instead of erasing it. */
+const ADDRESS_KEY: Record<WayIn, string> = { tunnel: 'internal.outsideUrl.tunnel', proxy: 'internal.outsideUrl.proxy' }
 
 export interface OutsideView {
   mode: OutsideMode
-  /** The checked outside address, or '' while there is none. */
+  /** The checked outside address apps get now, or '' while there is none. */
   outsideUrl: string
+  /** The checked address each way in keeps while it is not the chosen one ('' when it has none). */
+  saved: Record<WayIn, string>
   tunnel: TunnelStatus & { tokenSet: boolean; tunnelId: string | null }
   /** The port the tunnel's public hostname must point at (http://localhost:<port>). */
   port: number
@@ -58,20 +64,24 @@ export class OutsideAccess {
     return {
       mode: getSetting(this.deps.db, 'outsideMode'),
       outsideUrl: getSetting(this.deps.db, 'outsideUrl'),
+      saved: { tunnel: this.savedAddress('tunnel'), proxy: this.savedAddress('proxy') },
       tunnel: { ...this.deps.tunnel.status(), tokenSet: stored !== null, tunnelId: stored?.tunnelId ?? null },
       port: this.deps.port,
     }
   }
 
   /**
-   * Picks a way in. Leaving the tunnel stops it (its token is kept, so coming
-   * back needs no pasting). Turning outside access off forgets the address,
-   * so apps are no longer handed links that won't work.
+   * Picks a way in. The one left is paused, not erased: the tunnel stops but
+   * keeps its token, and each way in keeps its checked address, which comes
+   * back when it is chosen again. Apps only ever get the chosen one's address,
+   * so they are never handed a link through a way in that is switched off.
    */
   async setMode(mode: OutsideMode): Promise<void> {
     const before = getSetting(this.deps.db, 'outsideMode')
     if (before === mode) return
-    setSettings(this.deps.db, { outsideMode: mode, ...(mode === 'off' || before !== 'off' ? { outsideUrl: '' } : {}) })
+    // Synchronous, so no other request runs between these two writes.
+    if (before !== 'off') this.setSavedAddress(before, getSetting(this.deps.db, 'outsideUrl'))
+    setSettings(this.deps.db, { outsideMode: mode, outsideUrl: mode === 'off' ? '' : this.savedAddress(mode) })
     if (mode !== 'tunnel') await this.deps.tunnel.stop()
     if (mode === 'tunnel') this.resume()
   }
@@ -87,7 +97,10 @@ export class OutsideAccess {
     })
     // Another tunnel means another set of hostnames: the old address has to be checked again.
     const sameTunnel = previous?.tunnelId === parsed.tunnelId
-    setSettings(this.deps.db, { outsideMode: 'tunnel', ...(sameTunnel ? {} : { outsideUrl: '' }) })
+    if (!sameTunnel) this.setSavedAddress('tunnel', '')
+    const before = getSetting(this.deps.db, 'outsideMode')
+    if (before === 'proxy') this.setSavedAddress('proxy', getSetting(this.deps.db, 'outsideUrl'))
+    setSettings(this.deps.db, { outsideMode: 'tunnel', outsideUrl: before === 'tunnel' && sameTunnel ? getSetting(this.deps.db, 'outsideUrl') : this.savedAddress('tunnel') })
     this.deps.tunnel.start(parsed.token)
     this.deps.log.info('Tunnel token saved', { tunnel: parsed.tunnelId.slice(0, 8) })
   }
@@ -96,6 +109,7 @@ export class OutsideAccess {
   async removeToken(): Promise<void> {
     await this.deps.tunnel.stop()
     this.deps.db.delete(settings).where(eq(settings.key, TOKEN_KEY)).run()
+    this.setSavedAddress('tunnel', '')
     if (getSetting(this.deps.db, 'outsideMode') === 'tunnel') setSettings(this.deps.db, { outsideMode: 'off', outsideUrl: '' })
   }
 
@@ -104,12 +118,15 @@ export class OutsideAccess {
    * outside address. One check runs at a time.
    */
   async check(input: string): Promise<CheckResult> {
-    if (getSetting(this.deps.db, 'outsideMode') === 'off') throw new OutsideError('Choose how this server is reached first.')
+    const mode = getSetting(this.deps.db, 'outsideMode')
+    if (mode === 'off') throw new OutsideError('Choose how this server is reached first.')
     if (this.checking) throw new OutsideError('A check is already running.')
     this.checking = true
     try {
       const result = await checkOrigin(input, this.deps.secret, this.deps.fetch ?? fetch, 10_000, this.deps.port)
-      if (result.ok) setSettings(this.deps.db, { outsideUrl: result.origin })
+      // The way in may have been switched while the check ran: the address then belongs to the one it was checked for.
+      if (result.ok && getSetting(this.deps.db, 'outsideMode') === mode) setSettings(this.deps.db, { outsideUrl: result.origin })
+      else if (result.ok) this.setSavedAddress(mode, result.origin)
       return result
     } finally {
       this.checking = false
@@ -119,6 +136,19 @@ export class OutsideAccess {
   /** Forgets the outside address, keeping the chosen way in. */
   clearAddress(): void {
     setSettings(this.deps.db, { outsideUrl: '' })
+  }
+
+  /** The address a way in keeps while another one is chosen. */
+  private savedAddress(way: WayIn): string {
+    return this.deps.db.select().from(settings).where(eq(settings.key, ADDRESS_KEY[way])).get()?.value ?? ''
+  }
+
+  private setSavedAddress(way: WayIn, address: string): void {
+    if (!address) {
+      this.deps.db.delete(settings).where(eq(settings.key, ADDRESS_KEY[way])).run()
+      return
+    }
+    this.deps.db.insert(settings).values({ key: ADDRESS_KEY[way], value: address }).onConflictDoUpdate({ target: settings.key, set: { value: address } }).run()
   }
 
   shutdown(): Promise<void> {

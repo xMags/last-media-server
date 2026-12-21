@@ -24,7 +24,17 @@ function Status({ tone, label }: { tone: string; label: string }) {
   return <span className={`svc-status ${tone}`}><span className="svc-dot" aria-hidden="true" />{label}</span>
 }
 
-function ModeChoice({ mode, onPick }: { mode: OutsideMode; onPick: (m: OutsideMode) => void }) {
+/** What a way in that isn't chosen still keeps, so the owner sees switching only paused it. */
+function pausedNote(view: OutsideView, way: OutsideMode): string | null {
+  if (way === 'off' || way === view.mode) return null
+  const address = view.saved[way].replace(/^https?:\/\//, '')
+  if (way === 'tunnel' && view.tunnel.tokenSet) return address ? `Paused. Keeps its tunnel and ${address}.` : 'Paused. Keeps its tunnel.'
+  if (way === 'proxy' && address) return `Paused. Keeps ${address}.`
+  return null
+}
+
+function ModeChoice({ view, onPick }: { view: OutsideView; onPick: (m: OutsideMode) => void }) {
+  const mode = view.mode
   const choices: Array<{ value: OutsideMode; title: string; text: string; tag?: string }> = [
     { value: 'tunnel', title: 'Cloudflare Tunnel', text: 'Works on any internet connection. No router changes. Needs a free Cloudflare account and a domain on Cloudflare.', tag: 'Recommended' },
     { value: 'proxy', title: 'My own reverse proxy', text: 'For a home with a public IP address: your router forwards ports 80 and 443 to a proxy such as Caddy or Nginx.', tag: 'Advanced' },
@@ -40,6 +50,7 @@ function ModeChoice({ mode, onPick }: { mode: OutsideMode; onPick: (m: OutsideMo
             {c.tag && <span className={`chip ${c.tag === 'Recommended' ? 'accent' : ''}`}>{c.tag}</span>}
           </span>
           <span className="choice-text">{c.text}</span>
+          {pausedNote(view, c.value) && <span className="choice-note">{pausedNote(view, c.value)}</span>}
         </button>
       ))}
     </div>
@@ -297,7 +308,7 @@ export function OutsidePage() {
         <>
           <section className="box">
             <h2>How it's reached</h2>
-            <div className="box-body"><ModeChoice mode={view.mode} onPick={(m) => void pick(m)} /></div>
+            <div className="box-body"><ModeChoice view={view} onPick={(m) => void pick(m)} /></div>
           </section>
           {view.mode === 'tunnel' && <TunnelBox view={view} onChanged={setView} />}
           {view.mode === 'proxy' && <ProxyBox address={address || view.outsideUrl} />}

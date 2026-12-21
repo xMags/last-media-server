@@ -198,8 +198,29 @@ describe('outside access in the console', () => {
     expect(res.headers.get('cache-control')).toBe('no-store')
     expect(await res.json()).toEqual({ proof: checkProof(Buffer.alloc(32, 7), nonce) })
     expect((await s.request('/outside-check/short')).status).toBe(404)
-    // Turning outside access off forgets the address.
-    expect(await (await call('/mode', 'PUT', { mode: 'off' })).json()).toMatchObject({ mode: 'off', outsideUrl: '' })
+    // Turning outside access off stops handing the address out, but the proxy keeps it for later.
+    expect(await (await call('/mode', 'PUT', { mode: 'off' })).json()).toMatchObject({ mode: 'off', outsideUrl: '', saved: { proxy: 'https://media.example.com' } })
+    expect(await (await call('/mode', 'PUT', { mode: 'proxy' })).json()).toMatchObject({ mode: 'proxy', outsideUrl: 'https://media.example.com' })
+  })
+
+  it('pauses the way in it switches away from, keeping its tunnel and address', async () => {
+    const { call } = await setup()
+    await call('/tunnel', 'PUT', { token: TOKEN })
+    await call('/check', 'POST', { address: 'tunnel.example.com' })
+    for (let i = 0; i < 100 && (await (await call('')).json()).tunnel.state !== 'connected'; i++) await new Promise((r) => setTimeout(r, 30))
+
+    const proxy = await (await call('/mode', 'PUT', { mode: 'proxy' })).json()
+    expect(proxy).toMatchObject({ mode: 'proxy', outsideUrl: '', saved: { tunnel: 'https://tunnel.example.com' }, tunnel: { state: 'off', tokenSet: true, tunnelId: TUNNEL_ID } })
+    await call('/check', 'POST', { address: 'proxy.example.com' })
+
+    const back = await (await call('/mode', 'PUT', { mode: 'tunnel' })).json()
+    expect(back).toMatchObject({ mode: 'tunnel', outsideUrl: 'https://tunnel.example.com', saved: { proxy: 'https://proxy.example.com' }, tunnel: { tokenSet: true } })
+    for (let i = 0; i < 100 && (await (await call('')).json()).tunnel.state !== 'connected'; i++) await new Promise((r) => setTimeout(r, 30))
+    expect((await (await call('')).json()).tunnel.state).toBe('connected')
+    expect(await (await call('/mode', 'PUT', { mode: 'proxy' })).json()).toMatchObject({ outsideUrl: 'https://proxy.example.com' })
+
+    // Removing the tunnel forgets its address with it.
+    expect(await (await call('/tunnel', 'DELETE')).json()).toMatchObject({ mode: 'proxy', saved: { tunnel: '' }, tunnel: { tokenSet: false } })
   })
 
   it('keeps a failed address out', async () => {
