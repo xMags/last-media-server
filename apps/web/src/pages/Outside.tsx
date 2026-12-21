@@ -369,6 +369,8 @@ function AddressBox({ view, onChanged, onChange }: { view: OutsideView; onChange
         <dd className="row" style={{ gap: 8 }}><span className="mono" style={{ fontSize: 12.5 }}>{view.outsideUrl}</span><CopyButton text={view.outsideUrl} /></dd>
         <dt>Halo</dt>
         <dd className="row" style={{ gap: 8 }}><span className="mono" style={{ fontSize: 12.5 }}>{view.outsideUrl}/halo</span><CopyButton text={`${view.outsideUrl}/halo`} /></dd>
+        <dt>Last Music Player</dt>
+        <dd className="row" style={{ gap: 8 }}><span className="mono" style={{ fontSize: 12.5 }}>{view.outsideUrl}/music</span><CopyButton text={`${view.outsideUrl}/music`} /></dd>
       </dl>
       {(result || error || view.tunnel.error) && (
         <div className="box-body">

@@ -53,6 +53,25 @@ describe('Last Music Player account API', () => {
     expect(typeof body.name).toBe('string')
   })
 
+  it('answers at its own /music address with the same limits and headers', async () => {
+    const { s, key } = await setup()
+    const described = await s.request('/music/v1/server')
+    expect(described.status).toBe(200)
+    expect(await described.json()).toEqual(await (await s.request('/v1/server')).json())
+    expect(described.headers.get('content-security-policy')).toContain('sandbox')
+
+    const signedIn = await s.request('/music/v1/auth/password', { body: { name: 'Dev', password: 'correct horse' } })
+    expect(signedIn.status).toBe(201)
+    expect((await s.request('/music/v1/auth/password', { body: { name: 'Dev', password: 'x'.repeat(300 * 1024) } })).status).toBe(413)
+
+    const library = await s.request('/music/v1/music/library', { headers: { authorization: `Bearer ${key}` } })
+    expect(library.status).toBe(200)
+    expect((await s.request('/music/v1/music/library')).status).toBe(401)
+    // Only the music API is there, not the console's.
+    expect((await s.request('/music/api/users')).status).toBe(404)
+    expect((await s.request('/music/v1/nothing')).status).toBe(404)
+  })
+
   it('signs in with a password for a key of its own, and signs out', async () => {
     const { s, cookie, key, call, signIn } = await setup()
     expect(key).toMatch(/^lms_[0-9A-Za-z]{32}$/)

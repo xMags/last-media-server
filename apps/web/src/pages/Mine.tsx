@@ -132,7 +132,7 @@ export function MinePage({ onSignOut }: { onSignOut: () => void }) {
               <div className="box-body">
                 <ol className="steps">
                   <li><b>Halo:</b> choose Use your own server, enter the server address, then sign in with your name <span className="mono">{data.name}</span> and your password. No key needed.</li>
-                  <li><b>Last Music Player:</b> in Settings choose API key, then paste the server address and the key.</li>
+                  <li><b>Last Music Player:</b> choose Sign in with your own server, enter the server address followed by <span className="mono">/music</span>, then sign in with your name <span className="mono">{data.name}</span> and your password. No key needed.</li>
                   <li><b>Subsonic apps:</b> add a server with the address, your name <span className="mono">{data.name}</span> as the username, and the key as the password.</li>
                 </ol>
               </div>

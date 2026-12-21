@@ -79,8 +79,16 @@ export function ConnectPage() {
         keyLabel="Create a Last Music Player key"
         canCreate={canCreate}
         onCreate={() => setCreating('lmp')}
-        steps={['Create a key for Last Music Player.', 'In the Player, open Settings and choose API key as the source.', 'Under Provider connection, paste the server address as the Provider URL, and the key as the API key.']}
-      />
+        steps={[
+          <>In the Player, choose <b>Sign in with your own server</b> and enter <span className="mono">{outside || here}/music</span>.</>,
+          'Sign in with your name and password on this server.',
+          'Your likes, playlists and history stay on this server for every device you sign in on.',
+        ]}
+      >
+        <div className="muted">
+          Rather not sign in? Create a key instead. In the Player's Settings choose API key as the source, then paste the same address and the key.
+        </div>
+      </AppBox>
 
       <AppBox
         title="Subsonic apps"

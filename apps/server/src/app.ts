@@ -3,6 +3,7 @@ import { getRequestListener } from '@hono/node-server'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { secureHeaders } from 'hono/secure-headers'
+import { getPath } from 'hono/utils/url'
 import { attentionRoutes, metadataRoutes } from './admin/attention.js'
 import { authRoutes } from './admin/auth.js'
 import { browseRoutes, libraryRoutes } from './admin/libraries.js'
@@ -31,8 +32,20 @@ import { CHECK_NONCE, CHECK_PATH, checkProof } from './outside/check.js'
 import { consoleHandler } from './http/static.js'
 import { VERSION } from './version.js'
 
+/** Last Music Player's address on this server, beside Halo's /halo. */
+const MUSIC_PATH = '/music'
+
+/**
+ * Everything under /v1 also answers under /music/v1. The prefix comes off before routing, so
+ * both addresses go through the same limits, headers and sign-in checks.
+ */
+function routedPath(request: Request): string {
+  const pathname = getPath(request)
+  return pathname.startsWith(`${MUSIC_PATH}/v1/`) ? pathname.slice(MUSIC_PATH.length) : pathname
+}
+
 export function createApp(deps: AppDeps) {
-  const app = new Hono<AppEnv>()
+  const app = new Hono<AppEnv>({ getPath: routedPath })
 
   // Add-on and media addresses carry keys in their path, so never leak them in Referer.
   app.use('*', secureHeaders({ referrerPolicy: 'no-referrer', crossOriginResourcePolicy: false }))
