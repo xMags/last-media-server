@@ -68,13 +68,6 @@ export function catalogRoutes(deps: AppDeps) {
     return covered ? shapes.cover(covered.id, 1) : undefined
   }
 
-  /** The same order all day for one person, a different one tomorrow. */
-  const dailyOrder = <T extends { id: string }>(items: T[], userId: number) => {
-    const day = deps.now().toISOString().slice(0, 10)
-    const rank = (id: string) => createHash('sha256').update(`${day}:${userId}:${id}`).digest('hex')
-    return items.map((item) => ({ item, key: rank(item.id) })).sort((a, b) => (a.key < b.key ? -1 : 1)).map((x) => x.item)
-  }
-
   /** Which album or artist a provider-style page means: an id, a link, or a name. */
   const albumFrom = (c: Context, libIds: number[]): AlbumRow | undefined => {
     const catalogId = c.req.query('catalogId')
@@ -102,7 +95,7 @@ export function catalogRoutes(deps: AppDeps) {
   })
 
   /**
-   * Home's rows, each with its whole list. A row on Home shows the first
+   * Home's rows, each with its whole list; albums and singles newest first. A row on Home shows the first
    * SHELF_SIZE items; "See all" (every row offers it) pages the whole list
    * from /catalog/shelves/<id>. `items(offset, limit)` writes only the asked part,
    * so artist pictures are looked up for one page at a time.
@@ -111,13 +104,15 @@ export function catalogRoutes(deps: AppDeps) {
 
   const genreRowId = (name: string) => `genre-${createHash('sha256').update(name).digest('hex').slice(0, 12)}`
 
-  const homeRows = (userId: number, libIds: number[]): Row[] => {
+  const homeRows = (libIds: number[]): Row[] => {
     const newest = albumList(db, libIds, 'newest', MAX_LIST, 0)
-    const picked = dailyOrder(newest, userId)
+    const albums = newest.filter((a) => releaseType(a) === 'album')
+    const singles = newest.filter((a) => releaseType(a) !== 'album')
+    const singlesTitle = singles.some((a) => releaseType(a) === 'ep') ? 'Singles & EPs' : 'Singles'
     const artists = listArtists(db, libIds).filter((a) => a.name !== VARIOUS_ARTISTS).sort((a, b) => b.albumCount - a.albumCount || a.name.localeCompare(b.name))
     const rows: Row[] = [
-      { id: 'recently-added', title: 'Recently added', resourceType: 'album', total: newest.length, items: (o, l) => newest.slice(o, o + l).map(shapes.albumItem) },
-      { id: 'picked-for-you', title: 'Picked for you', resourceType: 'album', total: picked.length, items: (o, l) => picked.slice(o, o + l).map(shapes.albumItem) },
+      { id: 'albums', title: 'Albums', resourceType: 'album', total: albums.length, items: (o, l) => albums.slice(o, o + l).map(shapes.albumItem) },
+      { id: 'singles', title: singlesTitle, resourceType: 'album', total: singles.length, items: (o, l) => singles.slice(o, o + l).map(shapes.albumItem) },
       {
         id: 'artists',
         title: 'Artists',
@@ -143,8 +138,8 @@ export function catalogRoutes(deps: AppDeps) {
   }
 
   app.get('/music/catalog/discovery', (c) => {
-    const { user, libIds } = auth(c)
-    const shelves = homeRows(user.id, libIds).map((r) => ({
+    const { libIds } = auth(c)
+    const shelves = homeRows(libIds).map((r) => ({
       id: r.id,
       title: r.title,
       resourceType: r.resourceType,
@@ -159,8 +154,8 @@ export function catalogRoutes(deps: AppDeps) {
 
   /** A Home row in full, a page at a time: "See all". */
   app.get('/music/catalog/shelves/:id', (c) => {
-    const { user, libIds } = auth(c)
-    const row = homeRows(user.id, libIds).find((r) => r.id === c.req.param('id'))
+    const { libIds } = auth(c)
+    const row = homeRows(libIds).find((r) => r.id === c.req.param('id'))
     if (!row) throw notFound()
     const offset = Math.max(0, Number.parseInt(c.req.query('offset') ?? '0', 10) || 0)
     const limit = Math.min(100, Math.max(1, Number.parseInt(c.req.query('limit') ?? '50', 10) || 50))

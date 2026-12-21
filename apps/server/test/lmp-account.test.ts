@@ -259,18 +259,14 @@ describe('Last Music Player catalogue from the library', () => {
     const res = await call('/music/catalog/discovery?storefront=in&includeCityChartGroups=true')
     expect(res.status).toBe(200)
     const { shelves } = await res.json()
-    expect(shelves.map((s: { id: string }) => s.id)).toEqual(['recently-added', 'picked-for-you', 'artists'])
-    const [recent, picked, artists] = shelves
-    expect(recent).toMatchObject({ title: 'Recently added', resourceType: 'album' })
+    expect(shelves.map((s: { id: string }) => s.id)).toEqual(['albums', 'artists'])
+    const [recent, artists] = shelves
+    expect(recent).toMatchObject({ title: 'Albums', resourceType: 'album' })
     expect(recent.items.map((a: { title: string }) => a.title).sort()).toEqual(['Static', 'Tidal'])
     expect(recent.items.find((a: { title: string }) => a.title === 'Tidal')).toMatchObject({
       resourceType: 'album', artistName: 'Harbour Lights', trackCount: 2, artworkUrl: expect.stringMatching(/^\/v1\/music\/art\/[A-Za-z0-9_-]{22}$/),
     })
-    expect(picked.items).toHaveLength(2)
     expect(artists.items.map((a: { title: string }) => a.title).sort()).toEqual(['Glass Coast', 'Harbour Lights'])
-    // Picked for you keeps its order through the day.
-    const again = (await (await call('/music/catalog/discovery?storefront=in')).json()).shelves[1]
-    expect(again.items.map((a: { catalogId: string }) => a.catalogId)).toEqual(picked.items.map((a: { catalogId: string }) => a.catalogId))
   })
 
   it('adds a row for a genre with enough songs', async () => {
@@ -296,7 +292,7 @@ describe('Last Music Player catalogue from the library', () => {
     expect(album.tracks.map((t: { title: string }) => t.title)).toEqual(['Opening', 'Undertow'])
     expect(album.tracks[0]).toMatchObject({ resourceType: 'song', albumCatalogId: tidal.catalogId })
 
-    const harbour = shelves[2].items.find((a: { title: string }) => a.title === 'Harbour Lights')
+    const harbour = shelves[1].items.find((a: { title: string }) => a.title === 'Harbour Lights')
     const artist = await (await call(`/music/catalog/artists/${harbour.catalogId}?storefront=in`)).json()
     expect(artist.artist).toMatchObject({ resourceType: 'artist', title: 'Harbour Lights' })
     expect(artist.topSongs).toHaveLength(2)
@@ -391,7 +387,7 @@ describe('See all on Home rows', () => {
       expect(shelf.seeAll).toBe(true)
     }
     const ids = shelves.map((s: { id: string }) => s.id)
-    expect(ids).toEqual(['recently-added', 'picked-for-you', 'artists', expect.stringMatching(/^genre-[0-9a-f]{12}$/)])
+    expect(ids).toEqual(['albums', 'artists', expect.stringMatching(/^genre-[0-9a-f]{12}$/)])
 
     for (const id of ids) {
       const first = await (await call(`/music/catalog/shelves/${id}?storefront=in&offset=0&limit=10`)).json()
@@ -403,16 +399,13 @@ describe('See all on Home rows', () => {
       const all = [...first.items, ...(await (await call(`/music/catalog/shelves/${id}?offset=10&limit=10`)).json()).items, ...last.items]
       expect(new Set(all.map((i: { catalogId: string }) => i.catalogId)).size).toBe(25)
     }
-    // Picked for you pages in the same order as its row.
-    const picked = await (await call('/music/catalog/shelves/picked-for-you?offset=0&limit=20')).json()
-    expect(picked.items.map((i: { catalogId: string }) => i.catalogId)).toEqual(shelves[1].items.map((i: { catalogId: string }) => i.catalogId))
     expect((await call('/music/catalog/shelves/nope')).status).toBe(404)
   })
 
   it('pages an artist section opened from Home', async () => {
     const call = await bigLibrary()
     const { shelves } = await (await call('/music/catalog/discovery?storefront=in')).json()
-    const artist = shelves[2].items[0]
+    const artist = shelves[1].items[0]
     const songs = await (await call(`/music/catalog/artists/${artist.catalogId}/view/top-songs?storefront=in&limit=50`)).json()
     expect(songs).toMatchObject({ resourceType: 'song', items: [expect.objectContaining({ resourceType: 'song' })] })
     const albums = await (await call(`/music/catalog/artists/${artist.catalogId}/view/full-albums?storefront=in&limit=50`)).json()

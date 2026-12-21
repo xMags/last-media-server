@@ -40,7 +40,7 @@ async function library(files: Record<string, Tags>) {
     await s.request(`/api/libraries/${lib.id}/scan`, { method: 'POST', body: {}, cookie })
     await s.deps.scanner.whenIdle()
   }
-  return { get, rescan, retag, albums: () => shelf('recently-added'), artists: () => shelf('artists'), remove: (name: string) => fs.rmSync(path.join(root, 'music', name)) }
+  return { get, rescan, retag, albums: () => shelf('albums'), artists: () => shelf('artists'), remove: (name: string) => fs.rmSync(path.join(root, 'music', name)) }
 }
 
 const summary = (albums: Item[]) => albums.map((a) => `${a.title} / ${a.artistName} / ${a.trackCount}`).sort()
@@ -109,6 +109,21 @@ describe('albums without an album artist', () => {
     await rescan()
     expect(summary(await albums())).toEqual(['Pair / A / 1'])
     expect((await artists()).map((a) => a.title)).toEqual(['A'])
+  })
+})
+
+describe('Home rows', () => {
+  it('keep albums and singles apart, newest first', async () => {
+    const files = {
+      'a.mp3': { title: 'Alone', artist: 'A', album: 'Alone' },
+      'b.mp3': { title: 'One', artist: 'B', album: 'Record' },
+      'c.mp3': { title: 'Two', artist: 'C', album: 'Two - Single' },
+    }
+    const rows = async (l: { get: (p: string) => Promise<{ shelves: Array<{ title: string; items: Item[] }> }> }) =>
+      (await l.get('/music/catalog/discovery')).shelves.slice(0, 2).map((s) => [s.title, s.items.map((a) => a.title)])
+    expect(await rows(await library(files))).toEqual([['Albums', ['Record']], ['Singles', ['Two - Single', 'Alone']]])
+    const withEp = await library({ ...files, 'd.mp3': { title: 'Three', artist: 'D', album: 'Short - EP' } })
+    expect(await rows(withEp)).toEqual([['Albums', ['Record']], ['Singles & EPs', ['Short - EP', 'Two - Single', 'Alone']]])
   })
 })
 
