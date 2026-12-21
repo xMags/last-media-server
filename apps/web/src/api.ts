@@ -53,6 +53,8 @@ export interface Library {
   bytes: number
   titles: number
   unmatched: number
+  /** Other libraries that share a folder with this one. */
+  overlaps: string[]
   lastScanAt: string | null
   lastScanError: string | null
   scan: ScanProgress | 'queued' | null

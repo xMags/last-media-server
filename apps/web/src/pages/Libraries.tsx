@@ -41,7 +41,11 @@ function LibraryDialog({ lib, onClose, onSaved }: { lib?: Library; onClose: () =
     if (!folders.length) return setError('Tick at least one folder.')
     setBusy(true)
     try {
-      if (lib) await api(`/libraries/${lib.id}`, { method: 'PATCH', body: { name, folders } })
+      if (lib) {
+        // Folders go only when changed, so renaming works while a drive is unplugged.
+        const changed = folders.length !== lib.folders.length || folders.some((f) => !lib.folders.includes(f))
+        await api(`/libraries/${lib.id}`, { method: 'PATCH', body: changed ? { name, folders } : { name } })
+      }
       else await api('/libraries', { body: { name, kind, folders } })
       onSaved()
       onClose()
@@ -146,6 +150,7 @@ export function LibrariesPage() {
                       <ScanState lib={lib} />
                       {lib.lastScanError && !lib.scan && <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{lib.lastScanError}</div>}
                       {lib.unmatched > 0 && !lib.scan && <div style={{ fontSize: 12, marginTop: 4, color: 'var(--warn-ink)' }}>{lib.unmatched} need attention</div>}
+                      {lib.overlaps.length > 0 && <div style={{ fontSize: 12, marginTop: 4, color: 'var(--warn-ink)' }} title="Its files are scanned by both. Edit one so they no longer share a folder.">Shares a folder with {lib.overlaps.join(', ')}</div>}
                     </td>
                     <td>{formatWhen(lib.lastScanAt)}</td>
                     <td className="actions">
