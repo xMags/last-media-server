@@ -252,3 +252,56 @@ describe('second review', () => {
     expect((await serveFile(target, { method: 'GET', range: undefined, within: root })).status).toBe(200)
   })
 })
+
+describe('connect-time address check', () => {
+  it('refuses home addresses, by name or number, when only public ones are allowed', async () => {
+    const http = await import('node:http')
+    const server = http.createServer((_q, r) => r.end('{"ok":true}'))
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const port = (server.address() as { port: number }).port
+    try {
+      const { publicOnlyFetch } = await import('../src/links/http.js')
+      await expect(publicOnlyFetch(`http://127.0.0.1:${port}/`)).rejects.toThrow('private network')
+      // "localhost" passes any check on the name; the address it resolves to is refused as the socket opens.
+      await expect(publicOnlyFetch(`http://localhost:${port}/`)).rejects.toThrow()
+      // A service the owner linked on the home network itself still works.
+      const { fetchJson } = await import('../src/links/http.js')
+      expect(await fetchJson(`http://127.0.0.1:${port}/`)).toEqual({ ok: true })
+    } finally {
+      server.close()
+    }
+  })
+})
+
+describe('revocation races', () => {
+  it("drops a token saved for a grant that a revocation already removed", async () => {
+    const s = makeServer()
+    const { OidcStore } = await import('../src/oidc/adapter.js')
+    const store = new OidcStore(s.deps.db)
+    const grants = store.adapter('Grant')
+    const tokens = store.adapter('AccessToken')
+    const iat = Math.floor(Date.now() / 1000) - 60
+    await grants.upsert('g1', { accountId: 'acct', iat }, 3600)
+    // A refresh loaded the grant, then the password changed before it saved its token.
+    store.revokeAccount('acct')
+    await tokens.upsert('t1', { accountId: 'acct', grantId: 'g1', iat }, 3600)
+    await grants.upsert('g1', { accountId: 'acct', iat }, 3600)
+    expect(await tokens.find('t1')).toBeUndefined()
+    expect(await grants.find('g1')).toBeUndefined()
+    // A new sign-in afterwards works as normal.
+    const later = Math.floor(Date.now() / 1000) + 5
+    await grants.upsert('g2', { accountId: 'acct', iat: later }, 3600)
+    await tokens.upsert('t2', { accountId: 'acct', grantId: 'g2', iat: later }, 3600)
+    expect(await tokens.find('t2')).toBeDefined()
+  })
+
+  it('honours If-Range only while the file is unchanged', async () => {
+    const s = makeServer()
+    const file = writeFile(s.deps.env.mediaRoot, 'clip.mkv', 1000)
+    const { serveFile } = await import('../src/media/range.js')
+    const base = { method: 'GET', range: 'bytes=0-9', within: s.deps.env.mediaRoot }
+    const lm = fs.statSync(file).mtime.toUTCString()
+    expect((await serveFile(file, { ...base, ifRange: lm })).status).toBe(206)
+    expect((await serveFile(file, { ...base, ifRange: 'Mon, 01 Jan 2001 00:00:00 GMT' })).status).toBe(200)
+  })
+})

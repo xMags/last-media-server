@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { getSetting } from '../config/settings.js'
 import type { AppDeps, AppEnv } from '../context.js'
-import { KEY_APPS, accessKeys } from '../db/schema.js'
+import { KEY_APPS, accessKeys, users } from '../db/schema.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
 import { KeyLabel, insertKey, toDto } from './keys.js'
@@ -42,10 +42,13 @@ export function meRoutes(deps: AppDeps) {
     const user = c.get('user')
     // Count and insert in one transaction, so parallel requests can't pass the limit together.
     const created = db.transaction(() => {
+      // The account may have been removed while the request body was read: no key for it then.
+      if (!db.select({ id: users.id }).from(users).where(eq(users.id, user.id)).get()) return 'gone' as const
       const n = db.select({ n: count() }).from(accessKeys).where(eq(accessKeys.userId, user.id)).get()?.n ?? 0
       if (user.role !== 'owner' && n >= MEMBER_KEY_LIMIT) return null
       return insertKey(deps, user, body.label, body.app)
     })
+    if (created === 'gone') throw new ApiError(401, 'signed_out', 'Your account no longer exists.')
     if (!created) throw new ApiError(409, 'too_many_keys', `You have ${MEMBER_KEY_LIMIT} keys already. Revoke one you no longer use first.`)
     return c.json({ ...toDto(created.row, user), key: created.key }, 201)
   })

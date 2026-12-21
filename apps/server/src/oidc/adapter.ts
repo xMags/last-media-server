@@ -5,6 +5,8 @@ import { oidcPayloads } from '../db/schema.js'
 
 /** Expired rows are swept at most this often, on the next write. */
 const SWEEP_INTERVAL_MS = 60 * 1000
+/** Long enough for any request already under way at a revocation to finish. */
+const REVOKE_MEMORY_MS = 10 * 60 * 1000
 
 /**
  * Storage for the sign-in library (oidc-provider), in the server's SQLite
@@ -14,6 +16,8 @@ const SWEEP_INTERVAL_MS = 60 * 1000
  */
 export class OidcStore {
   private lastSweep = 0
+  /** When each account was last revoked; kept briefly, only to catch writes that were already under way. */
+  private readonly revokedAt = new Map<string, number>()
 
   constructor(
     private readonly db: Db,
@@ -35,6 +39,7 @@ export class OidcStore {
     return {
       upsert: async (id, payload, expiresIn) => {
         const nowMs = this.now()
+        if (this.outlivedRevocation(kind, payload)) return
         const row = {
           kind,
           id,
@@ -73,7 +78,26 @@ export class OidcStore {
 
   /** Ends everything a person holds: signed-in browsers, grants, codes and tokens. */
   revokeAccount(publicId: string): void {
+    const nowMs = this.now()
+    this.revokedAt.set(publicId, nowMs)
+    for (const [k, at] of this.revokedAt) if (nowMs - at > REVOKE_MEMORY_MS) this.revokedAt.delete(k)
     this.db.delete(oidcPayloads).where(eq(oidcPayloads.accountId, publicId)).run()
+  }
+
+  /**
+   * Whether a write belongs to something a revocation already ended. A token
+   * refresh or code exchange that loaded its grant just before a revocation can
+   * save its new token just after it; such a token, or a grant saved again from
+   * before the revocation, is dropped, so the client is left holding nothing usable.
+   */
+  private outlivedRevocation(kind: string, payload: AdapterPayload): boolean {
+    if (kind === 'Grant') {
+      const at = payload.accountId ? this.revokedAt.get(payload.accountId) : undefined
+      return at !== undefined && typeof payload.iat === 'number' && payload.iat * 1000 + 1000 <= at
+    }
+    if (!payload.grantId) return false
+    const grant = this.db.select({ id: oidcPayloads.id }).from(oidcPayloads).where(and(eq(oidcPayloads.kind, 'Grant'), eq(oidcPayloads.id, payload.grantId))).get()
+    return !grant
   }
 
   private sweep(nowMs: number): void {
