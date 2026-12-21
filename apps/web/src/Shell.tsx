@@ -5,6 +5,7 @@ import { AttentionPage } from './pages/Attention'
 import { ConnectPage } from './pages/Connect'
 import { LibrariesPage } from './pages/Libraries'
 import { LinkedDetailPage, LinkedPage } from './pages/Linked'
+import { OutsidePage, domainHere } from './pages/Outside'
 import { OverviewPage } from './pages/Overview'
 import { SettingsPage } from './pages/Settings'
 import { UsersPage } from './pages/Users'
@@ -19,11 +20,12 @@ const PAGES = {
   '/users': UsersPage,
   '/connect': ConnectPage,
   '/addons': LinkedPage,
+  '/outside': OutsidePage,
   '/settings': SettingsPage,
 } as const
 
 /** Pages of forms and text sit in a centred column; table pages keep the full width. */
-const NARROW = new Set<string>(['/connect', '/settings'])
+const NARROW = new Set<string>(['/connect', '/settings', '/outside'])
 
 /** A page of one add-on: `/addons/<public id>`. */
 const LINKED_DETAIL = /^\/addons\/([A-Za-z0-9_-]{1,64})$/
@@ -74,6 +76,7 @@ export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           {nav('/connect', 'Connect apps', <I.Link />)}
           <div className="nav-group">Server</div>
           {nav('/addons', 'Add-ons', <I.Blocks />)}
+          {nav('/outside', 'Outside access', <I.Globe />)}
           {nav('/settings', 'Settings', <I.Sliders />)}
           <div className="nav-foot">
             <div className="row" style={{ gap: 10, flexWrap: 'nowrap' }}>
@@ -88,10 +91,36 @@ export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         </nav>
         <main className={NARROW.has(path) || linkedId ? 'page narrow' : 'page'}>
           <ServerStatusContext.Provider value={{ online: !offline, version: overview?.version ?? null }}>
+            <DomainBanner path={path} />
             {linkedId ? <LinkedDetailPage key={linkedId} id={linkedId} /> : <Page />}
           </ServerStatusContext.Provider>
         </main>
       </div>
     </>
+  )
+}
+
+const BANNER_KEY = 'lms-domain-banner-dismissed'
+
+/**
+ * Opened at a domain that isn't the saved outside address: offers to check it
+ * and use it, since a proxy or tunnel evidently already leads here.
+ */
+function DomainBanner({ path }: { path: string }) {
+  const here = domainHere()
+  const { data } = useData(() => api<{ outsideUrl: string }>('/settings'), [path])
+  const [hidden, setHidden] = useState(() => localStorage.getItem(BANNER_KEY) === here)
+  if (!here || hidden || !data || data.outsideUrl === here || path === '/outside') return null
+  const dismiss = () => {
+    localStorage.setItem(BANNER_KEY, here)
+    setHidden(true)
+  }
+  return (
+    <div className="notice banner" role="status">
+      <I.Globe size={16} />
+      <span style={{ flex: 1 }}>You opened this console at <b className="mono">{here}</b>. Use it as this server's outside address, so apps get it too?</span>
+      <Link to={`/outside?address=${encodeURIComponent(here)}`} className="btn small primary">Set up</Link>
+      <button type="button" className="link-btn" onClick={dismiss}>Not now</button>
+    </div>
   )
 }

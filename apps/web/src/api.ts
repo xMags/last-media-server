@@ -153,8 +153,26 @@ export interface Settings {
   metadataLanguage: string
   tmdbKeySet: boolean
   behindProxy: boolean
+  outsideMode: OutsideMode
   port: number
   mediaRoot: string
 }
+
+export type OutsideMode = 'off' | 'tunnel' | 'proxy'
+
+export interface OutsideView {
+  mode: OutsideMode
+  outsideUrl: string
+  tunnel: {
+    state: 'off' | 'starting' | 'connected' | 'retrying' | 'failed'
+    error: string | null
+    since: string | null
+    tokenSet: boolean
+    tunnelId: string | null
+  }
+  port: number
+}
+
+export type OutsideCheckResult = { ok: true; origin: string } | { ok: false; origin: string | null; reason: string; message: string }
 
 export interface Browse { root: string; path: string; parent: string | null; folders: Array<{ name: string; path: string }> }

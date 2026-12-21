@@ -52,7 +52,7 @@ export function ConnectPage() {
           <dt>From outside</dt>
           <dd>
             {outside ? <Address value={outside} /> : (
-              <span className="row" style={{ gap: 10 }}><span style={{ color: 'var(--text-3)' }}>Not set</span><Link to="/settings">Set an outside address</Link></span>
+              <span className="row" style={{ gap: 10 }}><span style={{ color: 'var(--text-3)' }}>Not set</span><Link to="/outside">Set up outside access</Link></span>
             )}
           </dd>
         </dl>

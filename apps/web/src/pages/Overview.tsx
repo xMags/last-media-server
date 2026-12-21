@@ -72,7 +72,7 @@ export function OverviewPage() {
             <dt>This address</dt>
             <dd className="mono" style={{ fontSize: 12.5 }}>{window.location.origin}</dd>
             <dt>Outside address</dt>
-            <dd>{settings?.outsideUrl ? <span className="mono" style={{ fontSize: 12.5 }}>{settings.outsideUrl}</span> : <span className="row" style={{ gap: 10 }}><span style={{ color: 'var(--text-3)' }}>Not set</span><Link to="/settings">Set up</Link></span>}</dd>
+            <dd>{settings?.outsideUrl ? <span className="mono" style={{ fontSize: 12.5 }}>{settings.outsideUrl}</span> : <span className="row" style={{ gap: 10 }}><span style={{ color: 'var(--text-3)' }}>Not set</span><Link to="/outside">Set up</Link></span>}</dd>
             <dt>Version</dt>
             <dd className="mono" style={{ fontSize: 12.5 }}>{data.version}</dd>
           </dl>

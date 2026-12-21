@@ -2,6 +2,7 @@ import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { type Settings, api, errorText } from '../api'
 import { useServerStatus } from '../serverStatus'
 import { type ThemeChoice, setThemeChoice, themeChoice } from '../theme'
+import { Link } from '../router'
 import { Setting, useData } from '../ui'
 
 function Saved({ at }: { at: number | null }) {
@@ -41,8 +42,6 @@ function AppearanceBox() {
 
 function ServerBox({ settings, onSaved }: { settings: Settings; onSaved: () => void }) {
   const [serverName, setServerName] = useState(settings.serverName)
-  const [outsideUrl, setOutsideUrl] = useState(settings.outsideUrl)
-  const [behindProxy, setBehindProxy] = useState(settings.behindProxy)
   const [error, setError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
@@ -50,7 +49,7 @@ function ServerBox({ settings, onSaved }: { settings: Settings; onSaved: () => v
     e.preventDefault()
     setError(null)
     try {
-      await api('/settings', { method: 'PATCH', body: { serverName, outsideUrl: outsideUrl.trim(), behindProxy } })
+      await api('/settings', { method: 'PATCH', body: { serverName } })
       setSavedAt(Date.now())
       onSaved()
     } catch (err) {
@@ -64,11 +63,8 @@ function ServerBox({ settings, onSaved }: { settings: Settings; onSaved: () => v
       <Setting label="Server name" hint="Shown in apps as the name of this source." htmlFor="s-name">
         <input id="s-name" className="input" value={serverName} onChange={(e) => setServerName(e.target.value)} maxLength={64} required />
       </Setting>
-      <Setting label="Outside address" hint="Reaches this server from outside your home. Leave empty for home network only." htmlFor="s-outside">
-        <input id="s-outside" className="input mono" value={outsideUrl} onChange={(e) => setOutsideUrl(e.target.value)} placeholder="https://media.example.com" inputMode="url" />
-      </Setting>
-      <Setting label="Behind a reverse proxy or tunnel" hint="Counts sign-in attempts per visitor instead of all together. Turn on only when a proxy on your network forwards requests here." htmlFor="s-proxy">
-        <input id="s-proxy" type="checkbox" role="switch" className="switch" checked={behindProxy} onChange={(e) => setBehindProxy(e.target.checked)} />
+      <Setting label="Outside access" hint={settings.outsideUrl ? <span className="mono">{settings.outsideUrl}</span> : 'Home network only.'}>
+        <Link to="/outside" className="btn">{settings.outsideUrl ? 'Manage' : 'Set up'}</Link>
       </Setting>
       <Footer error={error} savedAt={savedAt}><button type="submit" className="btn primary">Save</button></Footer>
     </form>

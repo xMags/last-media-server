@@ -183,7 +183,7 @@ function InviteDialog({ user, onClose, onSaved }: { user: User; onClose: () => v
             <Field label="On this network" hint="Only for someone on your home network."><Secret value={link(window.location.origin)} /></Field>
           </>
         ) : (
-          <Field label="Link" hint="Works on your home network. Set an outside address in Settings for people elsewhere.">
+          <Field label="Link" hint="Works on your home network. Set up outside access for people elsewhere.">
             <Secret value={link(window.location.origin)} />
           </Field>
         )}
