@@ -243,12 +243,13 @@ export function providerRoutes(deps: AppDeps) {
   /** The stream id is opaque to the Player; ours is `t-<track id>`, and `?url=` (the sourceUrl) also works. */
   app.on(['GET', 'HEAD'], '/stream/:streamId', async (c) => {
     const libIds = auth(c)
-    const streamId = decodeURIComponent(c.req.param('streamId'))
+    // Already decoded by the router; decoding again would break on a literal % and throw.
+    const streamId = c.req.param('streamId')
     const fromId = new RegExp(`^t-(${ID})$`).exec(streamId)?.[1]
     const ref = parseSourceUrl(sid, c.req.query('url'))
     const id = fromId ?? (ref?.kind === 'track' ? ref.id : undefined)
     const track = id ? trackById(db, libIds, id) : undefined
-    if (track) return serveFile(track.path, { method: c.req.method, range: c.req.header('range') })
+    if (track) return serveFile(track.path, { method: c.req.method, range: c.req.header('range'), within: deps.env.mediaRoot })
     const url = c.req.query('url')
     if (!fromId && isForeign(url)) {
       // A linked service's track: the player is sent there, the bytes never pass through here.
@@ -266,7 +267,7 @@ export function providerRoutes(deps: AppDeps) {
       if (!location) throw notFound()
       return c.redirect(location, 302)
     }
-    const res = await albumCover(db, libIds, c.req.param('albumId'), c.req.method)
+    const res = await albumCover(db, libIds, c.req.param('albumId'), c.req.method, deps.env.mediaRoot)
     if (!res) throw notFound()
     return res
   })

@@ -1,9 +1,11 @@
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import { eq } from 'drizzle-orm'
 import { describe, expect, it, vi } from 'vitest'
 import { PasswordSignIn, limitKey } from '../src/auth/passwordSignIn.js'
-import { albums, mediaFiles, titles } from '../src/db/schema.js'
+import { albums, mediaFiles, titles, users } from '../src/db/schema.js'
+import { redactPath } from '../src/http/errors.js'
 import { isBrowsable } from '../src/library/folders.js'
 import type { TagReader } from '../src/library/music.js'
 import { walkFiles } from '../src/library/walk.js'
@@ -176,5 +178,77 @@ describe('request size limits', () => {
     expect(sub.status).toBe(413)
     const halo = await s.request('/halo/library', { method: 'PUT', body: 'x'.repeat(9 * 1024 * 1024) })
     expect(halo.status).toBe(413)
+  })
+})
+
+describe('second review', () => {
+  it("doesn't let one correct sign-in wipe an address's failed guesses", async () => {
+    const s = makeServer()
+    await s.claim('Dev', 'correct horse')
+    const signIn = new PasswordSignIn(s.deps.db)
+    const ip = '203.0.113.20'
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 4; i++) await signIn.check('Dev', 'wrong guess', ip)
+      await signIn.check('Dev', 'correct horse', ip)
+    }
+    // 12 failures counted despite three correct sign-ins in between.
+    expect((await signIn.check('Dev', 'correct horse', ip)).ok).toBe(false)
+  })
+
+  it('notices a password changed while a sign-in was being checked', async () => {
+    const s = makeServer()
+    await s.claim('Dev', 'correct horse')
+    const signIn = new PasswordSignIn(s.deps.db)
+    const checked = await signIn.check('Dev', 'correct horse', '198.51.100.7')
+    if (!checked.ok) throw new Error('sign-in failed')
+    expect(signIn.stillCurrent(checked.user)).toBe(true)
+    s.deps.db.update(users).set({ passwordHash: 'changed' }).where(eq(users.id, checked.user.id)).run()
+    expect(signIn.stillCurrent(checked.user)).toBe(false)
+  })
+
+  it('keeps keys and tokens out of logged paths', () => {
+    expect(redactPath('/addon/lms_abcdefghijklmnop/stream/movie/tt1.json')).toBe('/addon/…/stream/movie/tt1.json')
+    expect(redactPath('/media/f/AbCdEfGh12345678/aVeryLongSignedTokenValue_1234567890/x.mkv')).toBe('/media/f/AbCdEfGh12345678/…/x.mkv')
+    expect(redactPath('/api/libraries')).toBe('/api/libraries')
+  })
+
+  it('refuses inherited names as settings', async () => {
+    const s = makeServer()
+    const cookie = await s.claim()
+    const res = await s.request('/api/settings', { method: 'PATCH', body: { toString: 1 }, cookie })
+    expect(res.status).toBe(400)
+  })
+
+  it('reads add-on search text exactly as sent', async () => {
+    const { s, cookie, movies, root } = await setupLibraries()
+    writeFile(root, 'movies/Tom & Jerry (2021)/Tom & Jerry (2021).mkv', 3000)
+    writeFile(root, 'movies/Tom Sawyer (2020)/Tom Sawyer (2020).mkv', 3000)
+    await s.request(`/api/libraries/${movies.id}/scan`, { method: 'POST', body: {}, cookie })
+    await s.deps.scanner.whenIdle()
+    const [owner] = await (await s.request('/api/users', { cookie })).json()
+    const { key } = await (await s.request('/api/keys', { body: { userId: owner.id, label: 'Halo', app: 'halo' }, cookie })).json()
+    const res = await (await s.request(`/addon/${key}/catalog/movie/lib-${movies.id}/search=Tom%20%26%20Jerry.json`)).json()
+    expect(res.metas.map((m: { name: string }) => m.name)).toEqual(['Tom & Jerry'])
+  })
+
+  it('stops serving a linked file re-pointed outside the media folder after the scan', async (ctx) => {
+    const { s, root, cookie, movies } = await setupLibraries()
+    const target = writeFile(root, 'elsewhere/real.mkv', 2000)
+    const link = path.join(root, 'movies', 'Linked Film (2020).mkv')
+    try {
+      fs.symlinkSync(target, link, 'file')
+    } catch {
+      ctx.skip()
+    }
+    await s.request(`/api/libraries/${movies.id}/scan`, { method: 'POST', body: {}, cookie })
+    await s.deps.scanner.whenIdle()
+    const row = s.deps.db.select().from(mediaFiles).where(eq(mediaFiles.path, link)).get()
+    expect(row).toBeDefined()
+    const secret = writeFile(path.dirname(root), 'config-secret.mkv', 100)
+    fs.rmSync(link)
+    fs.symlinkSync(secret, link, 'file')
+    const { serveFile } = await import('../src/media/range.js')
+    expect((await serveFile(link, { method: 'GET', range: undefined, within: root })).status).toBe(404)
+    expect((await serveFile(target, { method: 'GET', range: undefined, within: root })).status).toBe(200)
   })
 })

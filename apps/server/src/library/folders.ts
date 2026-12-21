@@ -34,7 +34,8 @@ const SYSTEM_DIRS = new Set([
   'system volume information', 'documents and settings', 'config.msi', 'msocache', 'node_modules', 'lost+found',
   // Recycle bins, snapshots and thumbnail stores of Windows and NAS systems (Synology, QNAP, others).
   '$recycle.bin', '$windows.~bt', '$windows.~ws', '$sysreset', '$winreagent', '$getcurrent',
-  '@eadir', '@recycle', '@recently-snapshot', '@sharebin', '@tmp', '#recycle', '#snapshot',
+  '@eadir', '@recycle', '@recently-snapshot', '@sharebin', '@tmp', '@__thumb', '@snapshots', '@appstore', '@docker',
+  '#recycle', '#snapshot', '#archive', '~snapshot', '~recycle',
 ])
 
 /**

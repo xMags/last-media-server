@@ -33,6 +33,14 @@ export function createApp(deps: AppDeps) {
 
   // Add-on and media addresses carry keys in their path, so never leak them in Referer.
   app.use('*', secureHeaders({ referrerPolicy: 'no-referrer', crossOriginResourcePolicy: false }))
+  // What apps fetch (media, artwork, covers, JSON) is never a page: should anything served here be
+  // opened in a browser, it gets no scripts and no access to this origin.
+  for (const prefix of ['/media/*', '/addon/*', '/v1/*', '/rest/*']) {
+    app.use(prefix, async (c, next) => {
+      await next()
+      c.res.headers.set('content-security-policy', "default-src 'none'; sandbox")
+    })
+  }
 
   app.get('/health', (c) => c.json({ ok: true, version: VERSION }))
 
@@ -47,7 +55,7 @@ export function createApp(deps: AppDeps) {
 
   const api = new Hono<AppEnv>()
   api.use('*', bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ code: 'too_large', message: 'The request is too large.' }, 413) }))
-  api.use('*', sameOriginWrites())
+  api.use('*', sameOriginWrites(deps))
   api.route('/setup', setupRoutes(deps))
   api.route('/auth', authRoutes(deps))
   api.route('/invite', inviteRoutes(deps))
@@ -73,6 +81,7 @@ export function createApp(deps: AppDeps) {
   // library and watch history syncs larger.
   const tooLarge = (c: Context) => c.json({ code: 'too_large', message: 'The request is too large.' }, 413)
   app.use('/rest/*', bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }))
+  app.use('/v1/*', bodyLimit({ maxSize: 256 * 1024, onError: tooLarge }))
   app.use('/halo/*', bodyLimit({ maxSize: 8 * 1024 * 1024, onError: tooLarge }))
   app.route('/rest', subsonicRoutes(deps))
   app.route('/halo', haloRoutes(deps))

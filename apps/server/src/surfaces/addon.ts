@@ -67,6 +67,16 @@ export function parseId(raw: string): ParsedId | null {
 }
 
 /** `skip=100&search=foo&genre=Drama` as the protocol sends it. */
+/**
+ * The extra segment exactly as sent, still percent-encoded. The router's own
+ * param is already decoded, and decoding it again as a query string would split
+ * "Tom %26 Jerry" at the & and turn + into a space.
+ */
+function rawExtra(c: Context): string | undefined {
+  if (c.req.param('extra') === undefined) return undefined
+  return new URL(c.req.url).pathname.split('/').pop()
+}
+
 function parseExtra(extra: string | undefined): Record<string, string> {
   if (!extra) return {}
   const out: Record<string, string> = {}
@@ -207,7 +217,7 @@ export function addonRoutes(deps: AppDeps) {
   }
   // The last path segment keeps its `.json`, so it is stripped here.
   app.get('/:key/catalog/:type/:file', (c) => catalog(c, c.req.param('file').replace(/\.json$/, ''), undefined))
-  app.get('/:key/catalog/:type/:id/:extra', (c) => catalog(c, c.req.param('id'), c.req.param('extra')))
+  app.get('/:key/catalog/:type/:id/:extra', (c) => catalog(c, c.req.param('id'), rawExtra(c)))
 
   /** Titles in the user's libraries for an id, with the files that back them. */
   const lookup = (libIds: number[], id: ParsedId, type: StremioType) => {
@@ -365,7 +375,7 @@ export function addonRoutes(deps: AppDeps) {
     const rawId = (c.req.param('id') ?? '').replace(/\.json$/, '')
     const files = filesFor(a.libIds, type, rawId)
     const own = subtitleList(publicOrigin(c, forwardedTrusted(c, deps)), a.key.publicId, files.map((f) => f.id))
-    const linked = rawId.startsWith('lms:') || ownFilesOnly(c) ? [] : await deps.links.addonSubtitles(type, rawId, parseExtra(c.req.param('extra')))
+    const linked = rawId.startsWith('lms:') || ownFilesOnly(c) ? [] : await deps.links.addonSubtitles(type, rawId, parseExtra(rawExtra(c)))
     return c.json({ subtitles: [...own, ...linked] })
   }
   /**

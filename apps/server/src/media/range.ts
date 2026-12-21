@@ -69,10 +69,21 @@ export function contentTypeFor(file: string): string {
 /**
  * Serves a file with byte-range support (seeking). Streams from disk; the
  * read stream is destroyed if the client goes away.
+ *
+ * `within` is the media root. The file is resolved through any links first and
+ * served only if it really lies inside it, then opened by that resolved path:
+ * a link checked at scan time can be re-pointed later (at /config, say), so the
+ * check is made again on every request.
  */
-export async function serveFile(file: string, req: { method: string; range: string | undefined }, extraHeaders: Record<string, string> = {}): Promise<Response> {
+export async function serveFile(file: string, req: { method: string; range: string | undefined; within: string }, extraHeaders: Record<string, string> = {}): Promise<Response> {
   let st: fs.Stats
+  // The type follows the name the library knows, not the target a link points at.
+  const type = contentTypeFor(file)
   try {
+    const [real, root] = await Promise.all([fs.promises.realpath(file), fs.promises.realpath(req.within)])
+    const rel = path.relative(root, real)
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('outside the media folder')
+    file = real
     st = await fs.promises.stat(file)
     if (!st.isFile()) throw new Error('not a file')
   } catch {
@@ -84,7 +95,7 @@ export async function serveFile(file: string, req: { method: string; range: stri
   const size = st.size
   const headers: Record<string, string> = {
     'accept-ranges': 'bytes',
-    'content-type': contentTypeFor(file),
+    'content-type': type,
     'last-modified': st.mtime.toUTCString(),
     'cache-control': 'private, max-age=3600',
     ...extraHeaders,

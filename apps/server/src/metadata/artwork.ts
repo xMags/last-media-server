@@ -122,8 +122,14 @@ export class ArtworkCache {
   private async download(url: string): Promise<CachedImage | null> {
     try {
       const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: 'image/*', 'user-agent': 'LastMediaServer' } })
-      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
-      if (Number(res.headers.get('content-length') ?? 0) > MAX_BYTES) throw new Error('too large')
+      if (!res.ok || !res.body) {
+        await res.body?.cancel()
+        throw new Error(`HTTP ${res.status}`)
+      }
+      if (Number(res.headers.get('content-length') ?? 0) > MAX_BYTES) {
+        await res.body.cancel()
+        throw new Error('too large')
+      }
       const chunks: Uint8Array[] = []
       let total = 0
       const reader = res.body.getReader()

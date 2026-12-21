@@ -71,11 +71,16 @@ export function createCinemeta(log: Logger, fetchImpl: typeof fetch = fetch): Me
       log.warn('Metadata lookup failed', { url, status: res.status })
       throw new MetadataUnavailable()
     }
-    if (!res.ok) return null
+    if (!res.ok) {
+      await res.body?.cancel()
+      return null
+    }
     try {
       return await res.json()
-    } catch {
-      return null
+    } catch (err) {
+      // Cut off mid-answer, or not JSON at all: nothing was learnt about the title.
+      log.warn('Metadata lookup failed', { url, error: (err as Error).message })
+      throw new MetadataUnavailable()
     }
   }
 

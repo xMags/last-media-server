@@ -25,10 +25,11 @@ export function mediaRoutes(deps: AppDeps) {
 
   app.on(['GET', 'HEAD'], '/f/:id/:token/:name', async (c) => {
     const id = c.req.param('id')
-    const file = deps.db.select({ path: mediaFiles.path, libraryId: mediaFiles.libraryId }).from(mediaFiles).where(eq(mediaFiles.publicId, id)).get()
-    if (!file) throw denied()
+    const file = deps.db.select({ path: mediaFiles.path, libraryId: mediaFiles.libraryId, status: mediaFiles.status }).from(mediaFiles).where(eq(mediaFiles.publicId, id)).get()
+    // An ignored file is out of every list, and its old links stop too.
+    if (!file || file.status === 'ignored') throw denied()
     authorise('f', id, c.req.param('token'), file.libraryId)
-    return serveFile(file.path, { method: c.req.method, range: c.req.header('range') })
+    return serveFile(file.path, { method: c.req.method, range: c.req.header('range'), within: deps.env.mediaRoot })
   })
 
   app.on(['GET', 'HEAD'], '/s/:id/:token/:name', async (c) => {
@@ -41,7 +42,7 @@ export function mediaRoutes(deps: AppDeps) {
       .get()
     if (!sub) throw denied()
     authorise('s', id, c.req.param('token'), sub.libraryId)
-    return serveFile(sub.path, { method: c.req.method, range: c.req.header('range') }, { 'access-control-allow-origin': '*' })
+    return serveFile(sub.path, { method: c.req.method, range: c.req.header('range'), within: deps.env.mediaRoot }, { 'access-control-allow-origin': '*' })
   })
 
   return app

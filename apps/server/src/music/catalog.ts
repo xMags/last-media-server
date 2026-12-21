@@ -5,6 +5,7 @@ import type { Db } from '../db/client.js'
 import { albums, artists, mediaFiles, tracks } from '../db/schema.js'
 import { parseLrc, type Lyrics } from '../library/lyrics.js'
 import { serveFile } from '../media/range.js'
+import { sniffImage } from '../metadata/artwork.js'
 import { likePattern } from '../surfaces/common.js'
 
 /**
@@ -266,9 +267,11 @@ export async function lyricsOf(track: Pick<TrackRow, 'lyrics' | 'lyricsPath'>): 
 /** Embedded pictures, kept briefly so a page of covers doesn't reopen every file. */
 const pictureCache = new Map<string, { data: Uint8Array; type: string }>()
 const PICTURE_CACHE_MAX = 64
+/** Larger embedded pictures are not served: no real cover needs more, and each is held in memory. */
+const PICTURE_MAX_BYTES = 10 * 1024 * 1024
 
 /** The cover of an album: its cover file, else the picture inside one of its tracks. */
-export async function albumCover(db: Db, libIds: number[], albumPublicId: string, method: string): Promise<Response | null> {
+export async function albumCover(db: Db, libIds: number[], albumPublicId: string, method: string, mediaRoot: string): Promise<Response | null> {
   if (!libIds.length) return null
   const row = db
     .select({ coverPath: albums.coverPath, coverTrackId: albums.coverTrackId })
@@ -277,7 +280,7 @@ export async function albumCover(db: Db, libIds: number[], albumPublicId: string
     .get()
   if (!row) return null
   const headers = { 'cache-control': 'private, max-age=86400' }
-  if (row.coverPath) return serveFile(row.coverPath, { method, range: undefined }, headers)
+  if (row.coverPath) return serveFile(row.coverPath, { method, range: undefined, within: mediaRoot }, headers)
   if (!row.coverTrackId) return null
   const file = db
     .select({ path: mediaFiles.path, mtimeMs: mediaFiles.mtimeMs })
@@ -292,8 +295,12 @@ export async function albumCover(db: Db, libIds: number[], albumPublicId: string
     const { parseFile } = await import('music-metadata')
     const meta = await parseFile(file.path, { skipCovers: false, duration: false }).catch(() => null)
     const p = meta?.common.picture?.[0]
-    if (!p) return null
-    pic = { data: p.data, type: p.format.includes('/') ? p.format : `image/${p.format}` }
+    if (!p || p.data.byteLength > PICTURE_MAX_BYTES) return null
+    // The type comes from the picture's bytes, never from the tag: a tag can claim anything,
+    // text/html included, which would turn a cover address into a page on this server's origin.
+    const type = sniffImage(p.data.subarray(0, 12))
+    if (!type) return null
+    pic = { data: p.data, type }
     pictureCache.set(cacheKey, pic)
     if (pictureCache.size > PICTURE_CACHE_MAX) pictureCache.delete(pictureCache.keys().next().value!)
   }

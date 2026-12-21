@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, count, eq, isNull, notInArray, sql } from 'drizzle-orm'
+import { and, asc, count, eq, isNull, lt, notInArray, sql } from 'drizzle-orm'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { type AppDeps, forwardedTrusted } from '../context.js'
 import { haloAddons, haloLibrary, haloSettings, haloWatchStates } from '../db/schema.js'
-import { ApiError } from '../http/errors.js'
 import { fetchJson } from '../links/http.js'
 import { addonRoutes, type OwnFilesOnly } from '../surfaces/addon.js'
 import { publicOrigin } from '../surfaces/common.js'
@@ -64,12 +63,21 @@ const addonUrlsSchema = z
 
 /** Ceilings on what one member can store: far above real use, below what would fill the disk. */
 const MAX_SYNC_ROWS = 20_000
-/** Rows one member may keep in total, tombstones included; past it a sync is refused and rolled back. */
+/** Live items one member may keep; past it a sync is refused and rolled back. */
 const MAX_STORED_ROWS = 100_000
+/**
+ * Removal markers are kept this long so every device hears of a removal, then dropped,
+ * so the stored rows of a member who keeps adding and removing don't grow forever.
+ */
+const TOMBSTONE_KEEP_MS = 180 * 24 * 60 * 60 * 1000
+
+class TooMuchSaved extends Error {}
 
 function assertStoredWithin(n: number): void {
-  if (n > MAX_STORED_ROWS) throw new ApiError(413, 'too_many', 'This account has too much saved. Remove some items and try again.')
+  if (n > MAX_STORED_ROWS) throw new TooMuchSaved()
 }
+
+const tooMuch = (c: Context) => c.json({ error: 'This account has too many saved items. Remove some and try again.' }, 413)
 
 const librarySchema = z.array(
   z.object({
@@ -324,35 +332,41 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
     if (!body.success) return c.json({ error: z.flattenError(body.error) }, 400)
     const userId = c.get('haloUser').rowId
     const latest = latestAcceptedTimestamp()
-    db.transaction((tx) => {
-      for (const item of body.data) {
-        tx.insert(haloLibrary)
-          .values({
-            userId,
-            id: item.id,
-            type: item.type,
-            name: item.name,
-            poster: item.poster ?? null,
-            addedAt: item.addedAt,
-            removedAt: item.removedAt ?? null,
-            updatedAt: Math.min(item.updatedAt, latest),
-          })
-          .onConflictDoUpdate({
-            target: [haloLibrary.userId, haloLibrary.id],
-            set: {
-              name: sql`excluded.name`,
-              poster: sql`excluded.poster`,
-              addedAt: sql`excluded.added_at`,
-              removedAt: sql`excluded.removed_at`,
-              updatedAt: sql`excluded.updated_at`,
-            },
-            // Strictly newer wins; a tie keeps what is stored.
-            setWhere: sql`excluded.updated_at > ${haloLibrary.updatedAt}`,
-          })
-          .run()
-      }
-      assertStoredWithin(tx.select({ n: count() }).from(haloLibrary).where(eq(haloLibrary.userId, userId)).get()?.n ?? 0)
-    })
+    try {
+      db.transaction((tx) => {
+        for (const item of body.data) {
+          tx.insert(haloLibrary)
+            .values({
+              userId,
+              id: item.id,
+              type: item.type,
+              name: item.name,
+              poster: item.poster ?? null,
+              addedAt: item.addedAt,
+              removedAt: item.removedAt ?? null,
+              updatedAt: Math.min(item.updatedAt, latest),
+            })
+            .onConflictDoUpdate({
+              target: [haloLibrary.userId, haloLibrary.id],
+              set: {
+                name: sql`excluded.name`,
+                poster: sql`excluded.poster`,
+                addedAt: sql`excluded.added_at`,
+                removedAt: sql`excluded.removed_at`,
+                updatedAt: sql`excluded.updated_at`,
+              },
+              // Strictly newer wins; a tie keeps what is stored.
+              setWhere: sql`excluded.updated_at > ${haloLibrary.updatedAt}`,
+            })
+            .run()
+        }
+        tx.delete(haloLibrary).where(and(eq(haloLibrary.userId, userId), lt(haloLibrary.removedAt, Date.now() - TOMBSTONE_KEEP_MS))).run()
+        assertStoredWithin(tx.select({ n: count() }).from(haloLibrary).where(and(eq(haloLibrary.userId, userId), isNull(haloLibrary.removedAt))).get()?.n ?? 0)
+      })
+    } catch (err) {
+      if (err instanceof TooMuchSaved) return tooMuch(c)
+      throw err
+    }
     return c.json(libraryOf(userId))
   })
 
@@ -372,40 +386,46 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
     if (!body.success) return c.json({ error: z.flattenError(body.error) }, 400)
     const userId = c.get('haloUser').rowId
     const latest = latestAcceptedTimestamp()
-    db.transaction((tx) => {
-      for (const state of body.data) {
-        tx.insert(haloWatchStates)
-          .values({
-            userId,
-            videoId: state.videoId,
-            itemId: state.itemId,
-            positionSec: state.positionSec,
-            durationSec: state.durationSec,
-            watched: state.watched,
-            name: state.name ?? null,
-            poster: state.poster ?? null,
-            removedAt: state.removedAt ?? null,
-            updatedAt: Math.min(state.updatedAt, latest),
-          })
-          .onConflictDoUpdate({
-            target: [haloWatchStates.userId, haloWatchStates.videoId],
-            set: {
-              itemId: sql`excluded.item_id`,
-              positionSec: sql`excluded.position_sec`,
-              durationSec: sql`excluded.duration_sec`,
-              watched: sql`excluded.watched`,
-              name: sql`excluded.name`,
-              poster: sql`excluded.poster`,
-              // A newer play over a removal clears it, bringing the video back.
-              removedAt: sql`excluded.removed_at`,
-              updatedAt: sql`excluded.updated_at`,
-            },
-            setWhere: sql`excluded.updated_at > ${haloWatchStates.updatedAt}`,
-          })
-          .run()
-      }
-      assertStoredWithin(tx.select({ n: count() }).from(haloWatchStates).where(eq(haloWatchStates.userId, userId)).get()?.n ?? 0)
-    })
+    try {
+      db.transaction((tx) => {
+        for (const state of body.data) {
+          tx.insert(haloWatchStates)
+            .values({
+              userId,
+              videoId: state.videoId,
+              itemId: state.itemId,
+              positionSec: state.positionSec,
+              durationSec: state.durationSec,
+              watched: state.watched,
+              name: state.name ?? null,
+              poster: state.poster ?? null,
+              removedAt: state.removedAt ?? null,
+              updatedAt: Math.min(state.updatedAt, latest),
+            })
+            .onConflictDoUpdate({
+              target: [haloWatchStates.userId, haloWatchStates.videoId],
+              set: {
+                itemId: sql`excluded.item_id`,
+                positionSec: sql`excluded.position_sec`,
+                durationSec: sql`excluded.duration_sec`,
+                watched: sql`excluded.watched`,
+                name: sql`excluded.name`,
+                poster: sql`excluded.poster`,
+                // A newer play over a removal clears it, bringing the video back.
+                removedAt: sql`excluded.removed_at`,
+                updatedAt: sql`excluded.updated_at`,
+              },
+              setWhere: sql`excluded.updated_at > ${haloWatchStates.updatedAt}`,
+            })
+            .run()
+        }
+        tx.delete(haloWatchStates).where(and(eq(haloWatchStates.userId, userId), lt(haloWatchStates.removedAt, Date.now() - TOMBSTONE_KEEP_MS))).run()
+        assertStoredWithin(tx.select({ n: count() }).from(haloWatchStates).where(and(eq(haloWatchStates.userId, userId), isNull(haloWatchStates.removedAt))).get()?.n ?? 0)
+      })
+    } catch (err) {
+      if (err instanceof TooMuchSaved) return tooMuch(c)
+      throw err
+    }
     return c.json(liveWatchStates(userId))
   })
 

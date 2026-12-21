@@ -203,11 +203,16 @@ describe('Halo account API', () => {
   it('syncs library, watch history and settings with newest-wins', async () => {
     const { call, token } = await setup()
     const bearer = await token()
-    const item = { id: 'movie:tt1111111', type: 'movie', name: 'The Long Harbour', addedAt: 1000, updatedAt: 2000 }
+    const t0 = Date.now() - 60_000
+    const item = { id: 'movie:tt1111111', type: 'movie', name: 'The Long Harbour', addedAt: t0, updatedAt: t0 + 2000 }
     await call('/library', { bearer, body: [item] })
-    await call('/library', { bearer, body: [{ ...item, name: 'Older write', updatedAt: 1500 }] })
-    await call('/library', { bearer, body: [{ ...item, removedAt: 3000, updatedAt: 3000 }] })
-    expect(await (await call('/library', { bearer })).json()).toEqual([{ ...item, removedAt: 3000, updatedAt: 3000 }])
+    await call('/library', { bearer, body: [{ ...item, name: 'Older write', updatedAt: t0 + 1500 }] })
+    await call('/library', { bearer, body: [{ ...item, removedAt: t0 + 3000, updatedAt: t0 + 3000 }] })
+    expect(await (await call('/library', { bearer })).json()).toEqual([{ ...item, removedAt: t0 + 3000, updatedAt: t0 + 3000 }])
+    // Removal markers older than half a year are dropped on the next sync.
+    const old = { id: 'movie:tt2222222', type: 'movie', name: 'Long Gone', addedAt: 1000, removedAt: 2000, updatedAt: 2000 }
+    await call('/library', { bearer, body: [old] })
+    expect((await (await call('/library', { bearer })).json()).map((i: { id: string }) => i.id)).toEqual(['movie:tt1111111'])
 
     const state = { videoId: 'tt1111111', itemId: 'movie:tt1111111', positionSec: 60, durationSec: 6000, watched: false, updatedAt: 1000 }
     await call('/watch-state', { bearer, body: [state] })
