@@ -98,6 +98,7 @@ describe('Last Music Player provider', () => {
     expect(t.sourceUrl).toMatch(/^https:\/\/lms\.invalid\/[0-9a-f]{12}\/track\/[0-9A-Za-z]{16}$/)
     expect(t.streamUrl).toBeUndefined()
     expect(t).toMatchObject({ artist: 'Harbour Lights', album: 'Tidal', durationMs: 201500, provider: 'library' })
+    expect(t.id).toBe(t.catalogId)
     expect(t.artworkUrl).toMatch(/\/v1\/artwork\/[0-9A-Za-z]{16}$/)
     // Every word must match somewhere.
     expect((await (await get('/search?q=tidal%20undertow')).json()).results.map((x: { title: string }) => x.title)).toEqual(['Undertow'])

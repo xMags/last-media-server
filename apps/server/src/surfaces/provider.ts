@@ -74,6 +74,8 @@ export function providerRoutes(deps: AppDeps) {
   const artwork = (origin: string, albumId: string, hasCover: number) => (hasCover ? `${origin}/v1/artwork/${albumId}` : undefined)
 
   const trackJson = (origin: string, t: TrackRow) => ({
+    // The Player drops a search result without an `id`, though its spec doesn't list one.
+    id: t.id,
     title: t.title,
     artist: t.artistName,
     album: t.albumName,
