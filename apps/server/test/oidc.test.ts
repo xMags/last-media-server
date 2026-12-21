@@ -155,6 +155,11 @@ describe('signing in to Halo with this server', () => {
     const form = await b.go(page)
     expect(form.headers.get('content-security-policy')).toContain("frame-ancestors 'none'")
     expect(form.headers.get('cache-control')).toBe('no-store')
+    // Browsers send `Origin: null` on a no-referrer page's own form, which the origin check would refuse.
+    expect(form.headers.get('referrer-policy')).toBe('same-origin')
+    const own = await b.go(`${page}/login`, { form: { name: 'Dev', password: 'wrong horse' }, headers: { origin: ctx.origin } })
+    expect(own.status).toBe(401)
+    expect((await b.go(`${page}/login`, { form: { name: 'Dev', password: 'wrong horse' }, headers: { origin: 'null' } })).status).toBe(403)
     const forged = await b.go(`${page}/login`, { form: { name: 'Dev', password: 'correct horse' }, headers: { origin: 'https://evil.test' } })
     expect(forged.status).toBe(403)
     // Without the browser's interaction cookie the page is refused.

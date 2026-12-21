@@ -11,7 +11,9 @@ export const PAGE_HEADERS: Record<string, string> = {
   'content-type': 'text/html; charset=utf-8',
   'content-security-policy': PAGE_CSP,
   'x-content-type-options': 'nosniff',
-  'referrer-policy': 'no-referrer',
+  // Not no-referrer: with that, browsers send `Origin: null` on the page's own form, and the
+  // sign-in refuses forms whose origin isn't this server. same-origin still sends nothing elsewhere.
+  'referrer-policy': 'same-origin',
   'cache-control': 'no-store',
   'x-frame-options': 'DENY',
 }
