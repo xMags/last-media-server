@@ -84,29 +84,87 @@ function LinkDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => 
   )
 }
 
-function ServiceCard({ link, first, last, onToggle, onMove }: { link: LinkedService; first: boolean; last: boolean; onToggle: (on: boolean) => void; onMove: (by: -1 | 1) => void }) {
-  const what = link.kind === 'addon' ? offers(link) : ['Music']
-  const catalogs = link.addon?.catalogs.length ?? 0
+/**
+ * One group's table. Rows are reordered by dragging their handle, or with the
+ * arrow keys while the handle has focus. `onOrder` gets every id of the group.
+ */
+function ServiceTable({ group, onToggle, onOrder }: { group: LinkedService[]; onToggle: (link: LinkedService, on: boolean) => void; onOrder: (ids: string[]) => void }) {
+  const [dragging, setDragging] = useState<string | null>(null)
+  const [over, setOver] = useState<string | null>(null)
+  const addons = group[0]?.kind === 'addon'
+
+  const reorder = (id: string, toIndex: number) => {
+    const ids = group.map((l) => l.id).filter((x) => x !== id)
+    ids.splice(Math.max(0, Math.min(toIndex, ids.length)), 0, id)
+    if (ids.join() !== group.map((l) => l.id).join()) onOrder(ids)
+  }
+
+  const drop = (targetId: string) => {
+    if (dragging && dragging !== targetId) {
+      // Dropped on a row: it takes that row's place, moving the rest along.
+      reorder(dragging, group.findIndex((l) => l.id === targetId))
+    }
+    setDragging(null)
+    setOver(null)
+  }
+
   return (
-    <article className={`svc-card${link.enabled ? '' : ' off'}`}>
-      <div className="svc-card-top">
-        <Logo link={link} size={44} />
-        <div className="svc-card-title">
-          <Link to={`/linked/${link.id}`} className="svc-name">{link.name}</Link>
-          <span className="svc-offers">{what.join(' · ') || 'Not read yet'}</span>
-          {link.addon?.version && <span className="svc-meta">v{link.addon.version}</span>}
-        </div>
-        <input type="checkbox" role="switch" className="switch" checked={link.enabled} aria-label={`Use ${link.name}`} onChange={(e) => onToggle(e.target.checked)} />
+    <div className="box">
+      <div className="table-wrap">
+        <table className="t svc-table" style={{ minWidth: 760 }}>
+          <thead>
+            <tr>
+              <th scope="col" style={{ width: 36 }}><span className="sr-only">Order</span></th>
+              <th scope="col">Service</th>
+              <th scope="col">{addons ? 'Offers' : 'Kind'}</th>
+              {addons && <th scope="col">Catalogs</th>}
+              <th scope="col">Status</th>
+              <th scope="col" style={{ width: 64 }}>On</th>
+            </tr>
+          </thead>
+          <tbody>
+            {group.map((l, i) => {
+              const catalogs = l.addon?.catalogs.length ?? 0
+              return (
+                <tr key={l.id}
+                  className={[l.enabled ? '' : 'off', dragging === l.id ? 'dragging' : '', over === l.id && dragging !== l.id ? 'drop-target' : ''].filter(Boolean).join(' ')}
+                  draggable={dragging === l.id}
+                  onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', l.name) }}
+                  onDragOver={(e) => { if (dragging) { e.preventDefault(); setOver(l.id) } }}
+                  onDrop={(e) => { e.preventDefault(); drop(l.id) }}
+                  onDragEnd={() => { setDragging(null); setOver(null) }}
+                >
+                  <td className="svc-handle-cell">
+                    <button type="button" className="svc-handle" aria-label={`Move ${l.name}. Use the up and down arrow keys.`} title="Drag to reorder"
+                      onPointerDown={() => setDragging(l.id)}
+                      onPointerUp={() => setDragging(null)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowUp' && i > 0) { e.preventDefault(); reorder(l.id, i - 1) }
+                        if (e.key === 'ArrowDown' && i < group.length - 1) { e.preventDefault(); reorder(l.id, i + 1) }
+                      }}>
+                      <I.Grip size={16} />
+                    </button>
+                  </td>
+                  <th scope="row">
+                    <span className="svc-cell">
+                      <Logo link={l} size={32} />
+                      <span className="svc-cell-text">
+                        <Link to={`/linked/${l.id}`} className="svc-name">{l.name}</Link>
+                        <span className="svc-meta">{l.addon?.version ? `v${l.addon.version}` : l.address}</span>
+                      </span>
+                    </span>
+                  </th>
+                  <td>{addons ? (offers(l).join(' · ') || <span className="muted">Not read yet</span>) : 'Music provider'}</td>
+                  {addons && <td className="num">{catalogs === 0 ? <span className="muted">None</span> : l.hideCatalogs ? <span className="muted">{catalogs} · off Home</span> : catalogs}</td>}
+                  <td><StatusChip link={l} /></td>
+                  <td><input type="checkbox" role="switch" className="switch" checked={l.enabled} aria-label={`Use ${l.name}`} onChange={(e) => onToggle(l, e.target.checked)} /></td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
       </div>
-      <div className="svc-card-foot">
-        <StatusChip link={link} />
-        {link.kind === 'addon' && catalogs > 0 && <span className="svc-note">{link.hideCatalogs ? 'Off Home' : `${catalogs} ${catalogs === 1 ? 'catalog' : 'catalogs'}`}</span>}
-        <span className="svc-order">
-          <button type="button" className="icon-btn" disabled={first} aria-label={`Move ${link.name} up`} title="Move up" onClick={() => onMove(-1)}><I.Up size={16} /></button>
-          <button type="button" className="icon-btn" disabled={last} aria-label={`Move ${link.name} down`} title="Move down" onClick={() => onMove(1)}><I.Down size={16} /></button>
-        </span>
-      </div>
-    </article>
+    </div>
   )
 }
 
@@ -127,14 +185,9 @@ export function LinkedPage() {
     await links.reload()
   }
 
-  const move = (group: LinkedService[], link: LinkedService, by: -1 | 1) => {
-    const ids = group.map((l) => l.id)
-    const at = ids.indexOf(link.id)
-    const to = at + by
-    if (to < 0 || to >= ids.length) return
-    ;[ids[at], ids[to]] = [ids[to]!, ids[at]!]
+  const order = (kind: LinkedService['kind'], ids: string[]) => {
     // Shown at once; the server's answer confirms it, or the reload puts it back.
-    setList((current) => current && [...current.filter((l) => l.kind !== link.kind), ...ids.map((id) => group.find((l) => l.id === id)!)])
+    setList((current) => current && [...current.filter((l) => l.kind !== kind), ...ids.map((id) => current.find((l) => l.id === id)!)])
     void act(() => api('/links/order', { method: 'PUT', body: { ids } }))
   }
 
@@ -165,13 +218,8 @@ export function LinkedPage() {
               <h2>{title}</h2>
               <span className="muted">{hint}</span>
             </div>
-            <div className="svc-grid">
-              {group.map((l, i) => (
-                <ServiceCard key={l.id} link={l} first={i === 0} last={i === group.length - 1}
-                  onToggle={(on) => act(() => api(`/links/${l.id}`, { method: 'PATCH', body: { enabled: on } }))}
-                  onMove={(by) => move(group, l, by)} />
-              ))}
-            </div>
+            <ServiceTable group={group} onOrder={(ids) => order(kind, ids)}
+              onToggle={(l, on) => act(() => api(`/links/${l.id}`, { method: 'PATCH', body: { enabled: on } }))} />
           </section>
         )
       })}
