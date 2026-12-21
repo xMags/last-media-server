@@ -11,6 +11,7 @@ import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
 import { serveFile } from '../media/range.js'
 import { type TrackRow, albumCover, allTracks, lyricsOf, randomTracks, searchTracks, trackById, tracksOfArtist } from '../music/catalog.js'
+import { audioFormat } from '../music/audioFormat.js'
 import { LMP_CLIENT_ID } from '../oidc/service.js'
 import { parseSourceUrl } from '../surfaces/provider.js'
 import { publicOrigin, serverId } from '../surfaces/common.js'
@@ -436,7 +437,7 @@ export function accountRoutes(deps: AppDeps) {
     const origin = publicOrigin(c, forwardedTrusted(c, deps))
     const token = streamToken(deps.secret, track.id, key.publicId, now() + STREAM_LINK_TTL_MS)
     c.header('cache-control', 'no-store')
-    return c.json({ result: { ...trackJson(track), streamUrl: `${origin}/v1/stream/a-${track.id}?media_token=${token}` } })
+    return c.json({ result: { ...trackJson(track), audio: audioFormat(track), streamUrl: `${origin}/v1/stream/a-${track.id}?media_token=${token}` } })
   })
 
   /** The song a signed stream link opens, for a key that still exists and still sees its library. */

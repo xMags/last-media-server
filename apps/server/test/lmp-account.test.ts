@@ -184,6 +184,8 @@ describe('Last Music Player account API', () => {
     const res = await call('/music/resolve', { body: { url: first.sourceUrl } })
     expect(res.status).toBe(200)
     const { result } = await res.json()
+    // What the file holds, for the Player's quality label.
+    expect(result.audio).toEqual({ codec: 'flac', lossless: true, bitDepth: 16, sampleRate: 44_100, bitrate: 900_000 })
     const stream = new URL(result.streamUrl)
     expect(stream.origin).toBe('http://lms.test')
     expect(stream.pathname).toBe(`/v1/stream/a-${first.id}`)

@@ -23,6 +23,7 @@ import {
   tracksOfAlbum,
   tracksOfArtist,
 } from '../music/catalog.js'
+import { audioFormat } from '../music/audioFormat.js'
 import type { ProviderTrack } from '../links/service.js'
 import type { linkedServices } from '../db/schema.js'
 import { publicOrigin, serverId } from './common.js'
@@ -192,7 +193,7 @@ export function providerRoutes(deps: AppDeps) {
     const first = list[0]
     if (!first) throw notFound()
     const json = trackJson(origin, first)
-    return c.json({ result: { ...json, streamUrl: `${origin}/v1/stream/t-${first.id}` }, results: [json] })
+    return c.json({ result: { ...json, audio: audioFormat(first), streamUrl: `${origin}/v1/stream/t-${first.id}` }, results: [json] })
   })
 
   app.post('/import-album', async (c) => {

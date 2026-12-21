@@ -109,6 +109,7 @@ describe('Last Music Player provider', () => {
     const [t] = (await (await get('/search?q=opening')).json()).results
     const res = await (await get('/resolve', { body: { url: t.sourceUrl } })).json()
     expect(res.results[0].sourceUrl).toBe(t.sourceUrl)
+    expect(res.result.audio).toMatchObject({ codec: 'flac', lossless: true, bitDepth: 16 })
     const stream = new URL(res.result.streamUrl)
     expect(stream.pathname).toMatch(/^\/v1\/stream\/t-[0-9A-Za-z]{16}$/)
 
