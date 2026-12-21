@@ -79,17 +79,21 @@ export function createApp(deps: AppDeps) {
   app.route('/api', api)
   app.route('/media', mediaRoutes(deps))
   app.route('/addon', addonRoutes(deps))
+  // Bodies are capped before anything reads them, so these come before the routes they guard
+  // (a route that answers ends the chain; middleware added after it never runs). Subsonic form
+  // posts are small; the Player's library calls carry whole playlists (up to 5000 songs), the
+  // rest of /v1 only small requests; Halo's library and watch history syncs are larger.
+  const tooLarge = (c: Context) => c.json({ code: 'too_large', message: 'The request is too large.' }, 413)
+  const v1Small = bodyLimit({ maxSize: 256 * 1024, onError: tooLarge })
+  const v1Music = bodyLimit({ maxSize: 4 * 1024 * 1024, onError: tooLarge })
+  app.use('/v1/*', (c, next) => (c.req.path.startsWith('/v1/music/') ? v1Music(c, next) : v1Small(c, next)))
+  app.use('/rest/*', bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }))
+  app.use('/halo/*', bodyLimit({ maxSize: 8 * 1024 * 1024, onError: tooLarge }))
   app.route('/v1/sign-in', playerSignInRoutes(deps))
   // Before the Provider API: its signed stream links share /v1/stream/ and pass the rest on.
   app.route('/v1', accountRoutes(deps))
   app.route('/v1', catalogRoutes(deps))
   app.route('/v1', providerRoutes(deps))
-  // Bodies are capped before anything reads them: Subsonic form posts are small, Halo's
-  // library and watch history syncs larger.
-  const tooLarge = (c: Context) => c.json({ code: 'too_large', message: 'The request is too large.' }, 413)
-  app.use('/rest/*', bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }))
-  app.use('/v1/*', bodyLimit({ maxSize: 256 * 1024, onError: tooLarge }))
-  app.use('/halo/*', bodyLimit({ maxSize: 8 * 1024 * 1024, onError: tooLarge }))
   app.route('/rest', subsonicRoutes(deps))
   app.route('/halo', haloRoutes(deps))
 

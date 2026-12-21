@@ -346,3 +346,17 @@ describe('Last Music Player catalogue from the library', () => {
     }
   })
 })
+
+describe('request size limits on /v1', () => {
+  it('refuses a body that is too large before reading it', async () => {
+    const { call } = await setup()
+    const huge = JSON.stringify({ events: [], pad: 'x'.repeat(5 * 1024 * 1024) })
+    const res = await call('/music/history/batch', { body: huge })
+    expect(res.status).toBe(413)
+    // A big playlist still fits: 5000 songs of about 400 bytes each.
+    const songs = Array.from({ length: 5000 }, (_, i) => ({ id: `x${String(i).padStart(15, '0')}`, title: 't'.repeat(300) }))
+    expect((await call('/music/playlists', { body: { name: 'Big', tracks: songs } })).status).toBe(201)
+    // The Provider API's own requests stay small.
+    expect((await call('/resolve', { body: JSON.stringify({ url: 'x'.repeat(300 * 1024) }) })).status).toBe(413)
+  })
+})
