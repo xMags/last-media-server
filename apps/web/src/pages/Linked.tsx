@@ -70,7 +70,7 @@ function LinkDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => 
         <Field label="Address" hint="A video add-on's manifest address, or the address of a music provider server.">
           <input className="input mono" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…/manifest.json" maxLength={2048} required autoFocus />
         </Field>
-        <Field label="Key" hint="Only if the service asks for one.">
+        <Field label="Key" hint="Only if the service asks for one. Apps are sent to the service with this key, so anyone you give a key to can see it: use one made for sharing.">
           <input className="input mono" type="password" value={token} onChange={(e) => setToken(e.target.value)} maxLength={1024} autoComplete="off" />
         </Field>
         <div className="muted">
@@ -451,7 +451,7 @@ export function LinkedDetailPage({ id }: { id: string }) {
           {facts && facts.types.length > 0 && <><dt>For</dt><dd>{typeNames(facts.types).join(' · ')}</dd></>}
           {addon && <><dt>Offers</dt><dd>{offers(link).join(' · ') || <span className="muted">Not read yet</span>}</dd></>}
           {catalogs.length > 0 && <><dt>Catalogs</dt><dd><CatalogList catalogs={catalogs} /></dd></>}
-          {!addon && <><dt>Key</dt><dd>{link.hasToken ? 'Saved, encrypted' : <span className="muted">None</span>}</dd></>}
+          {!addon && <><dt>Key</dt><dd>{link.hasToken ? 'Saved, encrypted. Apps play straight from the service with it, so people with a key to this server can see it.' : <span className="muted">None</span>}</dd></>}
           <dt>Last answered</dt>
           <dd>
             {link.lastError ? <span style={{ color: 'var(--danger-ink)' }}>{link.lastError}</span> : link.lastCheckAt ? formatWhen(link.lastCheckAt) : <span className="muted">Not checked yet</span>}
