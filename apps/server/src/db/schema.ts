@@ -258,6 +258,12 @@ export const albums = sqliteTable(
       .references(() => artists.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     nameKey: text('name_key').notNull(),
+    /**
+     * Set on albums joined from songs by different artists that carry no album
+     * artist (MusicScanner.joinAlbums): which folder and year they came from, so
+     * two such albums of one name stay apart. Empty on every other album.
+     */
+    groupKey: text('group_key').notNull().default(''),
     year: integer('year'),
     genre: text('genre'),
     /** A cover image next to the tracks (cover.jpg, folder.png...). */
@@ -266,7 +272,7 @@ export const albums = sqliteTable(
     coverTrackId: integer('cover_track_id'),
     addedAt: integer('added_at', { mode: 'timestamp_ms' }).notNull(),
   },
-  (t) => [uniqueIndex('albums_key').on(t.libraryId, t.artistId, t.nameKey), index('albums_artist').on(t.artistId)],
+  (t) => [uniqueIndex('albums_key').on(t.libraryId, t.artistId, t.nameKey, t.groupKey), index('albums_artist').on(t.artistId)],
 )
 
 /** One row per audio file; the file's public id is the track's public id. */
@@ -289,6 +295,8 @@ export const tracks = sqliteTable(
       .notNull()
       .references(() => artists.id, { onDelete: 'cascade' }),
     title: text('title').notNull(),
+    /** The file names an album but no album artist, so its album artist is worked out from the songs beside it. */
+    albumArtistGuessed: integer('album_artist_guessed', { mode: 'boolean' }).notNull().default(false),
     trackNo: integer('track_no'),
     discNo: integer('disc_no'),
     durationMs: integer('duration_ms'),

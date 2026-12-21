@@ -23,6 +23,7 @@ import {
   tracksOfAlbum,
   tracksOfArtist,
 } from '../music/catalog.js'
+import { releaseType } from '../music/releaseType.js'
 import { audioFormat } from '../music/audioFormat.js'
 import type { ProviderTrack } from '../links/service.js'
 import type { linkedServices } from '../db/schema.js'
@@ -97,7 +98,7 @@ export function providerRoutes(deps: AppDeps) {
     sourceUrl: sourceUrl(sid, 'album', a.id),
     artworkUrl: artwork(origin, a.id, a.hasCover),
     // Only the year is known from tags, so no full release date is claimed.
-    releaseType: a.trackCount <= 3 ? 'single' : a.trackCount <= 6 ? 'ep' : 'album',
+    releaseType: releaseType(a),
     trackCount: a.trackCount,
   })
 

@@ -23,6 +23,8 @@ import {
   tracksOfAlbum,
   tracksOfArtist,
 } from '../music/catalog.js'
+import { VARIOUS_ARTISTS } from '../library/music.js'
+import { releaseType } from '../music/releaseType.js'
 import { parseSourceUrl } from '../surfaces/provider.js'
 import { serverId } from '../surfaces/common.js'
 import { accountAuth, accountShapes } from './common.js'
@@ -112,7 +114,7 @@ export function catalogRoutes(deps: AppDeps) {
   const homeRows = (userId: number, libIds: number[]): Row[] => {
     const newest = albumList(db, libIds, 'newest', MAX_LIST, 0)
     const picked = dailyOrder(newest, userId)
-    const artists = listArtists(db, libIds).sort((a, b) => b.albumCount - a.albumCount || a.name.localeCompare(b.name))
+    const artists = listArtists(db, libIds).filter((a) => a.name !== VARIOUS_ARTISTS).sort((a, b) => b.albumCount - a.albumCount || a.name.localeCompare(b.name))
     const rows: Row[] = [
       { id: 'recently-added', title: 'Recently added', resourceType: 'album', total: newest.length, items: (o, l) => newest.slice(o, o + l).map(shapes.albumItem) },
       { id: 'picked-for-you', title: 'Picked for you', resourceType: 'album', total: picked.length, items: (o, l) => picked.slice(o, o + l).map(shapes.albumItem) },
@@ -209,7 +211,7 @@ export function catalogRoutes(deps: AppDeps) {
     if (section === 'top-songs') return c.json({ resourceType: 'song', items: tracksOfArtist(db, libIds, artist.id, limit).map(shapes.trackJson) })
     if (section === 'similar-artists') return c.json({ resourceType: 'artist', items: [] })
     if (section !== 'full-albums' && section !== 'singles') throw notFound()
-    const releases = albumsOfArtist(db, libIds, artist.id).filter((a) => (section === 'singles') === (shapes.releaseType(a) !== 'album'))
+    const releases = albumsOfArtist(db, libIds, artist.id).filter((a) => (section === 'singles') === (releaseType(a) !== 'album'))
     return c.json({ resourceType: 'album', items: releases.slice(0, limit).map(shapes.releaseJson) })
   })
 
@@ -257,8 +259,8 @@ export function catalogRoutes(deps: AppDeps) {
     return c.json({
       artist: shapes.artistItem(artist, artistArt(libIds, artist.id)),
       topSongs: tracksOfArtist(db, libIds, artist.id, 10).map(shapes.songItem),
-      albums: releases.filter((a) => shapes.releaseType(a) === 'album').map(shapes.albumItem),
-      singles: releases.filter((a) => shapes.releaseType(a) !== 'album').map(shapes.albumItem),
+      albums: releases.filter((a) => releaseType(a) === 'album').map(shapes.albumItem),
+      singles: releases.filter((a) => releaseType(a) !== 'album').map(shapes.albumItem),
       similarArtists: [],
     })
   })
@@ -277,7 +279,7 @@ export function catalogRoutes(deps: AppDeps) {
     if (section === 'top-songs') return page('song', tracksOfArtist(db, libIds, artist.id, MAX_LIST).map(shapes.songItem))
     if (section === 'similar-artists') return page('artist', [])
     if (section !== 'full-albums' && section !== 'singles') throw notFound()
-    const releases = albumsOfArtist(db, libIds, artist.id).filter((a) => (section === 'singles') === (shapes.releaseType(a) !== 'album'))
+    const releases = albumsOfArtist(db, libIds, artist.id).filter((a) => (section === 'singles') === (releaseType(a) !== 'album'))
     return page('album', releases.map(shapes.albumItem))
   })
 

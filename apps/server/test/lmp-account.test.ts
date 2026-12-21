@@ -297,8 +297,8 @@ describe('Last Music Player catalogue from the library', () => {
     const artist = await (await call(`/music/catalog/artists/${harbour.catalogId}?storefront=in`)).json()
     expect(artist.artist).toMatchObject({ resourceType: 'artist', title: 'Harbour Lights' })
     expect(artist.topSongs).toHaveLength(2)
-    // Two songs make a single.
-    expect(artist.singles.map((a: { title: string }) => a.title)).toEqual(['Tidal'])
+    expect(artist.albums.map((a: { title: string }) => a.title)).toEqual(['Tidal'])
+    expect(artist.singles).toEqual([])
     expect((await call('/music/catalog/albums/0000000000000000?storefront=in')).status).toBe(404)
   })
 
@@ -313,10 +313,10 @@ describe('Last Music Player catalogue from the library', () => {
 
     const artist = await (await call(`/music/catalog/artists/detail?catalogId=${opening.artistCatalogId}`)).json()
     expect(artist.artist).toMatchObject({ name: 'Harbour Lights', provider: 'library' })
-    expect(artist.releases).toEqual([expect.objectContaining({ name: 'Tidal', releaseType: 'single' })])
-    const singles = await (await call(`/music/catalog/artists/detail/view/singles?catalogId=${opening.artistCatalogId}&limit=50`)).json()
-    expect(singles.items.map((a: { name: string }) => a.name)).toEqual(['Tidal'])
-    expect((await (await call(`/music/catalog/artists/detail/view/full-albums?catalogId=${opening.artistCatalogId}`)).json()).items).toEqual([])
+    expect(artist.releases).toEqual([expect.objectContaining({ name: 'Tidal', releaseType: 'album' })])
+    const albums = await (await call(`/music/catalog/artists/detail/view/full-albums?catalogId=${opening.artistCatalogId}&limit=50`)).json()
+    expect(albums.items.map((a: { name: string }) => a.name)).toEqual(['Tidal'])
+    expect((await (await call(`/music/catalog/artists/detail/view/singles?catalogId=${opening.artistCatalogId}`)).json()).items).toEqual([])
 
     const resolved = await (await call('/music/catalog/artists/resolve?storefront=in&name=harbour%20lights')).json()
     expect(resolved.artist).toMatchObject({ catalogId: opening.artistCatalogId })
@@ -412,9 +412,9 @@ describe('See all on Home rows', () => {
     const artist = shelves[2].items[0]
     const songs = await (await call(`/music/catalog/artists/${artist.catalogId}/view/top-songs?storefront=in&limit=50`)).json()
     expect(songs).toMatchObject({ resourceType: 'song', items: [expect.objectContaining({ resourceType: 'song' })] })
-    const singles = await (await call(`/music/catalog/artists/${artist.catalogId}/view/singles?storefront=in&limit=50`)).json()
-    expect(singles.items).toHaveLength(1)
-    expect((await call(`/music/catalog/artists/${artist.catalogId}/view/full-albums?storefront=in`)).status).toBe(200)
+    const albums = await (await call(`/music/catalog/artists/${artist.catalogId}/view/full-albums?storefront=in&limit=50`)).json()
+    expect(albums.items).toEqual([expect.objectContaining({ releaseType: 'album' })])
+    expect((await (await call(`/music/catalog/artists/${artist.catalogId}/view/singles?storefront=in`)).json()).items).toEqual([])
     expect((await call(`/music/catalog/artists/${artist.catalogId}/view/bogus`)).status).toBe(404)
   })
 })

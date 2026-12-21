@@ -85,6 +85,13 @@
       "when": 1797884023214,
       "tag": "0011_reread_alac",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797885990961,
+      "tag": "0012_join_albums",
+      "breakpoints": true
     }
   ]
 }

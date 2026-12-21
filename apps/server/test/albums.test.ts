@@ -1,0 +1,117 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { TagReader } from '../src/library/music.js'
+import { releaseType } from '../src/music/releaseType.js'
+import { writeFile } from './fixtures.js'
+import { makeServer } from './helpers.js'
+
+/** Albums whose files name no album artist, and what counts as a single. */
+
+type Tags = { title: string; artist: string; album?: string; albumArtist?: string; year?: number }
+type Item = { catalogId: string; title: string; artistName: string; trackCount: number; releaseType: string }
+
+async function library(files: Record<string, Tags>) {
+  const byPath = new Map(Object.entries(files))
+  let root = ''
+  const tagReader: TagReader = async (file) => {
+    const tags = byPath.get(path.relative(path.join(root, 'music'), file).split(path.sep).join('/'))
+    return tags ? ({ common: tags, format: { duration: 60 } } as never) : null
+  }
+  const s = makeServer({ tagReader })
+  root = s.deps.env.mediaRoot
+  for (const name of byPath.keys()) writeFile(root, `music/${name}`, 100)
+  const cookie = await s.claim()
+  const lib = await (await s.request('/api/libraries', { body: { name: 'Music', kind: 'music', folders: ['music'] }, cookie })).json()
+  await s.deps.scanner.whenIdle()
+  const { access_token } = await (await s.request('/v1/auth/password', { body: { name: 'Dev', password: 'correct horse' } })).json()
+  const get = async (p: string) => (await s.request(`/v1${p}`, { headers: { authorization: `Bearer ${access_token}` } })).json()
+  const shelf = async (id: string): Promise<Item[]> => (await get(`/music/catalog/shelves/${id}?limit=100`)).items
+  const rescan = async () => {
+    await s.request(`/api/libraries/${lib.id}/scan`, { method: 'POST', body: {}, cookie })
+    await s.deps.scanner.whenIdle()
+  }
+  return { get, rescan, albums: () => shelf('recently-added'), artists: () => shelf('artists'), remove: (name: string) => fs.rmSync(path.join(root, 'music', name)) }
+}
+
+const summary = (albums: Item[]) => albums.map((a) => `${a.title} / ${a.artistName} / ${a.trackCount}`).sort()
+
+describe('albums without an album artist', () => {
+  it('joins songs by different singers, and keeps the album under each of them', async () => {
+    const { get, albums, artists, rescan } = await library({
+      'a.mp3': { title: 'One', artist: 'Kailash', album: 'The Film', year: 2018 },
+      'b.mp3': { title: 'Two', artist: 'Jayashri', album: 'The Film', year: 2018 },
+      'c.mp3': { title: 'Three', artist: 'Neeti, Kaala', album: 'the film', year: 2018 },
+    })
+    const [film, ...others] = await albums()
+    expect(others).toEqual([])
+    expect(film).toMatchObject({ artistName: 'Various Artists', trackCount: 3, releaseType: 'album' })
+    expect((await get(`/music/catalog/albums/${film!.catalogId}`)).tracks.map((t: { title: string }) => t.title)).toEqual(['One', 'Three', 'Two'])
+
+    const singers = await artists()
+    expect(singers.map((a) => a.title).sort()).toEqual(['Jayashri', 'Kailash', 'Neeti, Kaala'])
+    const kailash = await get(`/music/catalog/artists/${singers.find((a) => a.title === 'Kailash')!.catalogId}`)
+    expect(kailash.albums.map((a: Item) => a.catalogId)).toEqual([film!.catalogId])
+    expect(kailash.topSongs.map((t: { title: string }) => t.title)).toEqual(['One'])
+
+    // Another scan changes nothing, the album's id included.
+    await rescan()
+    expect((await albums()).map((a) => a.catalogId)).toEqual([film!.catalogId])
+  })
+
+  it('gives the album to the artist of most of its songs', async () => {
+    const { albums } = await library({
+      'a.mp3': { title: 'One', artist: 'Main', album: 'Record' },
+      'b.mp3': { title: 'Two', artist: 'Main', album: 'Record' },
+      'c.mp3': { title: 'Three', artist: 'Main, Guest', album: 'Record' },
+    })
+    expect(summary(await albums())).toEqual(['Record / Main / 3'])
+  })
+
+  it('keeps albums apart that differ in folder, year or tagged album artist', async () => {
+    const { albums } = await library({
+      'x/a.mp3': { title: 'One', artist: 'A', album: 'Hits', year: 2001 },
+      'x/b.mp3': { title: 'Two', artist: 'B', album: 'Hits', year: 2001 },
+      'x/c.mp3': { title: 'Three', artist: 'C', album: 'Hits', year: 2009 },
+      'y/a.mp3': { title: 'Four', artist: 'D', album: 'Hits', year: 2001 },
+      'y/b.mp3': { title: 'Five', artist: 'E', album: 'Hits', year: 2001 },
+      'x/d.mp3': { title: 'Six', artist: 'F', albumArtist: 'F', album: 'Hits', year: 2001 },
+    })
+    expect(summary(await albums())).toEqual(['Hits / C / 1', 'Hits / F / 1', 'Hits / Various Artists / 2', 'Hits / Various Artists / 2'])
+  })
+
+  it('joins disc folders, and leaves songs with no album tag alone', async () => {
+    const { albums } = await library({
+      'Set/CD1/a.mp3': { title: 'One', artist: 'A', album: 'Set' },
+      'Set/CD2/b.mp3': { title: 'Two', artist: 'B', album: 'Set' },
+      'Loose/c.mp3': { title: 'Three', artist: 'C' },
+      'Loose/d.mp3': { title: 'Four', artist: 'D' },
+    })
+    expect(summary(await albums())).toEqual(['Loose / C / 1', 'Loose / D / 1', 'Set / Various Artists / 2'])
+  })
+
+  it('goes back to the one singer left when the others are deleted', async () => {
+    const { albums, artists, rescan, remove } = await library({
+      'a.mp3': { title: 'One', artist: 'A', album: 'Pair' },
+      'b.mp3': { title: 'Two', artist: 'B', album: 'Pair' },
+    })
+    expect(summary(await albums())).toEqual(['Pair / Various Artists / 2'])
+    remove('b.mp3')
+    await rescan()
+    expect(summary(await albums())).toEqual(['Pair / A / 1'])
+    expect((await artists()).map((a) => a.title)).toEqual(['A'])
+  })
+})
+
+describe('releaseType', () => {
+  it('goes by the name, not by how many songs are here', () => {
+    const of = (name: string, onlyTitle: string | null) => releaseType({ name, onlyTitle })
+    expect(of('Judi Jodi (From "Ramayana") [HINDI] - Single', 'Judi Jodi - HINDI')).toBe('single')
+    expect(of('Night Drive - EP', null)).toBe('ep')
+    expect(of('Jaikal Mahakal (From "Goodbye")', 'Jaikal Mahakal')).toBe('single')
+    expect(of('3 Idiots', 'Behti Hawa Sa Tha Woh')).toBe('album')
+    expect(of('Every Single', 'Other')).toBe('album')
+    expect(of('(Untitled)', '[Other]')).toBe('album')
+    expect(of('Many', null)).toBe('album')
+  })
+})

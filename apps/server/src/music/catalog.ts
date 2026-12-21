@@ -128,6 +128,8 @@ export interface AlbumRow {
   artistId: string
   artistName: string
   trackCount: number
+  /** The one title all its songs share, if they do (nearly always: its only song). */
+  onlyTitle: string | null
   durationMs: number
 }
 
@@ -142,6 +144,7 @@ const albumColumns = {
   artistId: artists.publicId,
   artistName: artists.name,
   trackCount: sql<number>`(select count(*) from ${tracks} where ${tracks.albumId} = ${albums.id})`,
+  onlyTitle: sql<string | null>`(select case when count(distinct ${tracks.title}) = 1 then min(${tracks.title}) end from ${tracks} where ${tracks.albumId} = ${albums.id})`,
   durationMs: sql<number>`coalesce((select sum(${tracks.durationMs}) from ${tracks} where ${tracks.albumId} = ${albums.id}), 0)`,
 }
 
@@ -159,8 +162,15 @@ export function albumByName(db: Db, libIds: number[], name: string): AlbumRow | 
   return albumQuery(db, and(albumVisible(libIds), sql`${albums.nameKey} = ${normalisedKey(name)}`)).orderBy(desc(albums.year)).get()
 }
 
+/**
+ * An artist's own albums, and the albums joined under Various Artists that
+ * they sing on: those files never said whose album it is, so it counts as each
+ * singer's. listArtists and albumCount follow the same rule.
+ */
 export function albumsOfArtist(db: Db, libIds: number[], artistPublicId: string): AlbumRow[] {
-  return albumQuery(db, and(albumVisible(libIds), eq(artists.publicId, artistPublicId))).orderBy(desc(albums.year), asc(albums.name)).all()
+  const singsOn = sql`(${albums.groupKey} != '' and ${albums.id} in (
+    select t.album_id from tracks t join artists a on a.id = t.artist_id where a.public_id = ${artistPublicId}))`
+  return albumQuery(db, and(albumVisible(libIds), or(eq(artists.publicId, artistPublicId), singsOn))).orderBy(desc(albums.year), asc(albums.name)).all()
 }
 
 export type AlbumListType = 'newest' | 'random' | 'alphabeticalByName' | 'alphabeticalByArtist' | 'byYear' | 'byGenre' | 'recent' | 'frequent' | 'highest' | 'starred'
@@ -215,7 +225,11 @@ const artistColumns = {
   rowId: artists.id,
   id: artists.publicId,
   name: artists.name,
-  albumCount: sql<number>`(select count(*) from ${albums} where ${albums.artistId} = ${artists.id})`,
+  // Table names are written out: Drizzle drops them from columns in a one-table select.
+  albumCount: sql<number>`(
+    (select count(*) from albums b where b.artist_id = artists.id) +
+    (select count(distinct t.album_id) from tracks t join albums b on b.id = t.album_id
+      where t.artist_id = artists.id and b.group_key != '' and b.artist_id != artists.id))`,
 }
 
 export function artistById(db: Db, libIds: number[], publicId: string): ArtistRow | undefined {
@@ -226,12 +240,14 @@ export function artistByName(db: Db, libIds: number[], name: string): ArtistRow 
   return db.select(artistColumns).from(artists).where(and(artistVisible(libIds), eq(artists.nameKey, normalisedKey(name)))).get()
 }
 
-/** Artists that have at least one album of their own (album artists), as music apps list them. */
+/** Artists that have at least one album (see albumsOfArtist), as music apps list them. */
 export function listArtists(db: Db, libIds: number[]): ArtistRow[] {
   return db
     .select(artistColumns)
     .from(artists)
-    .where(and(artistVisible(libIds), sql`exists (select 1 from ${albums} where ${albums.artistId} = ${artists.id})`))
+    .where(and(artistVisible(libIds), sql`(
+      exists (select 1 from albums b where b.artist_id = artists.id)
+      or exists (select 1 from tracks t join albums b on b.id = t.album_id where t.artist_id = artists.id and b.group_key != ''))`))
     .orderBy(asc(sql`${artists.name} collate nocase`))
     .all()
 }

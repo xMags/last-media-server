@@ -162,7 +162,7 @@ describe('Last Music Player provider', () => {
     expect((await get('/artists/detail?catalogId=AAAAAAAAAAAAAAAA&name=Glass%20Coast')).status).toBe(404)
 
     const album = await (await get(`/albums/detail?catalogId=${signal.albumCatalogId}`)).json()
-    expect(album.release).toMatchObject({ name: 'Static', artistName: 'Glass Coast', trackCount: 2, releaseType: 'single' })
+    expect(album.release).toMatchObject({ name: 'Static', artistName: 'Glass Coast', trackCount: 2, releaseType: 'album' })
     // The compilation track keeps its own artist.
     expect(album.tracks.map((t: { title: string; artist: string }) => `${t.title}/${t.artist}`)).toEqual(['Signal/Glass Coast', 'Guest Song/Someone Else'])
   })

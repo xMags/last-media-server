@@ -4,6 +4,7 @@ import { resolveKey } from '../auth/keys.js'
 import type { AppDeps } from '../context.js'
 import { ApiError } from '../http/errors.js'
 import type { AlbumRow, ArtistRow, TrackRow } from '../music/catalog.js'
+import { releaseType } from '../music/releaseType.js'
 import { sourceUrl } from '../surfaces/provider.js'
 
 /**
@@ -77,6 +78,7 @@ export function accountShapes(sid: string) {
     artistName: a.artistName,
     artworkUrl: cover(a.id, a.hasCover),
     sourceUrl: sourceUrl(sid, 'album', a.id),
+    releaseType: releaseType(a),
     trackCount: a.trackCount,
     genreNames: a.genre ? [a.genre] : [],
     ...(a.year ? { releaseDate: String(a.year) } : {}),
@@ -89,9 +91,6 @@ export function accountShapes(sid: string) {
     artworkUrl,
     sourceUrl: sourceUrl(sid, 'artist', a.id),
   })
-
-  /** Only the year is known from tags; up to six songs is a single or an EP, as on the Provider API. */
-  const releaseType = (a: AlbumRow) => (a.trackCount <= 3 ? 'single' : a.trackCount <= 6 ? 'ep' : 'album')
 
   /** An album as provider-style pages and search list it (they open the album by its catalogId). */
   const releaseJson = (a: AlbumRow) => ({
@@ -114,5 +113,5 @@ export function accountShapes(sid: string) {
     artworkUrl,
   })
 
-  return { cover, trackJson, songItem, albumItem, artistItem, releaseJson, releaseType, providerArtistJson }
+  return { cover, trackJson, songItem, albumItem, artistItem, releaseJson, providerArtistJson }
 }

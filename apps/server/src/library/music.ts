@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { and, eq, inArray, isNull, notExists, sql } from 'drizzle-orm'
@@ -36,6 +37,8 @@ export interface TrackTags {
   title: string
   artist: string
   albumArtist: string
+  /** An album is tagged but its album artist is not: `albumArtist` is only the song's own artist. */
+  albumArtistGuessed: boolean
   album: string
   trackNo: number | null
   discNo: number | null
@@ -67,6 +70,7 @@ export function tagsFrom(meta: Pick<IAudioMetadata, 'common' | 'format'> | null,
     title: clean(c?.title) ?? titleFromFile(file),
     artist,
     albumArtist,
+    albumArtistGuessed: !!clean(c?.album) && !clean(c?.albumArtist) && !c?.compilation,
     album: clean(c?.album) ?? path.basename(path.dirname(file)),
     trackNo: positive(c?.trackNumber),
     discNo: positive(c?.discNumber),
@@ -214,12 +218,19 @@ export class MusicScanner implements KindScanner {
     return tx.insert(artists).values({ publicId: newPublicId(), libraryId, name, nameKey: key }).returning({ id: artists.id }).get().id
   }
 
-  private albumId(tx: Writer, libraryId: number, artistId: number, tags: TrackTags): number {
+  private albumId(
+    tx: Writer,
+    libraryId: number,
+    artistId: number,
+    tags: Pick<TrackTags, 'album' | 'year' | 'genre'>,
+    groupKey = '',
+    addedAt = this.now(),
+  ): number {
     const key = nameKey(tags.album)
     const found = tx
       .select({ id: albums.id, year: albums.year, genre: albums.genre })
       .from(albums)
-      .where(and(eq(albums.libraryId, libraryId), eq(albums.artistId, artistId), eq(albums.nameKey, key)))
+      .where(and(eq(albums.libraryId, libraryId), eq(albums.artistId, artistId), eq(albums.nameKey, key), eq(albums.groupKey, groupKey)))
       .get()
     if (found) {
       if ((!found.year && tags.year) || (!found.genre && tags.genre)) {
@@ -229,9 +240,64 @@ export class MusicScanner implements KindScanner {
     }
     return tx
       .insert(albums)
-      .values({ publicId: newPublicId(), libraryId, artistId, name: tags.album, nameKey: key, year: tags.year, genre: tags.genre, addedAt: this.now() })
+      .values({ publicId: newPublicId(), libraryId, artistId, name: tags.album, nameKey: key, groupKey, year: tags.year, genre: tags.genre, addedAt })
       .returning({ id: albums.id })
       .get().id
+  }
+
+  /**
+   * Puts songs of one album back together when their files name no album
+   * artist: each was filed under its own singers. Songs count as one album when
+   * they share a folder (disc folders count as their parent), album name and
+   * year. The artist of more than half of them is the album's artist (the rest
+   * have guests); with no such artist it is by Various Artists.
+   */
+  private joinAlbums(tx: Writer, libraryId: number): void {
+    const songs = tx
+      .select({
+        id: tracks.id,
+        artistId: tracks.artistId,
+        year: tracks.year,
+        genre: tracks.genre,
+        path: mediaFiles.path,
+        albumId: tracks.albumId,
+        album: albums.name,
+        nameKey: albums.nameKey,
+        addedAt: albums.addedAt,
+      })
+      .from(tracks)
+      .innerJoin(mediaFiles, eq(mediaFiles.id, tracks.mediaFileId))
+      .innerJoin(albums, eq(albums.id, tracks.albumId))
+      .where(and(eq(tracks.libraryId, libraryId), eq(tracks.albumArtistGuessed, true)))
+      .orderBy(tracks.id)
+      .all()
+
+    const groups = new Map<string, { place: string; songs: typeof songs }>()
+    for (const song of songs) {
+      const dir = path.dirname(song.path)
+      const place = `${DISC_DIR.test(path.basename(dir)) ? path.dirname(dir) : dir}\0${song.year ?? ''}`
+      const key = `${place}\0${song.nameKey}`
+      const group = groups.get(key)
+      if (group) group.songs.push(song)
+      else groups.set(key, { place, songs: [song] })
+    }
+
+    for (const { place, songs: members } of groups.values()) {
+      const first = members[0]!
+      const perArtist = new Map<number, number>()
+      for (const m of members) perArtist.set(m.artistId, (perArtist.get(m.artistId) ?? 0) + 1)
+      const main = [...perArtist].find(([, n]) => n * 2 > members.length)?.[0]
+      const tags = { album: first.album, year: first.year, genre: members.find((m) => m.genre)?.genre ?? null }
+      // Joining is not adding: the album keeps the date its first song came.
+      const addedAt = new Date(Math.min(...members.map((m) => m.addedAt.getTime())))
+      const albumId =
+        main !== undefined
+          ? this.albumId(tx, libraryId, main, tags, '', addedAt)
+          : this.albumId(tx, libraryId, this.artistId(tx, libraryId, VARIOUS_ARTISTS), tags, createHash('sha256').update(place).digest('hex').slice(0, 16), addedAt)
+      for (const m of members) {
+        if (m.albumId !== albumId) tx.update(tracks).set({ albumId }).where(eq(tracks.id, m.id)).run()
+      }
+    }
   }
 
   async finish(lib: LibraryRow, _gen: number, okFolders: string[]): Promise<void> {
@@ -241,6 +307,8 @@ export class MusicScanner implements KindScanner {
     const under = (p: string) => okFolders.some((r) => p === r || p.startsWith(r.endsWith(path.sep) ? r : r + path.sep))
 
     db.transaction((tx) => {
+      this.joinAlbums(tx, lib.id)
+
       // Each album's cover, decided once per scan: a folder that has one wins over one that
       // doesn't, so disc folders without a cover can't clear it.
       const covers = new Map<number, string | null>()
