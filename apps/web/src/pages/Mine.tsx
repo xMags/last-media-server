@@ -38,8 +38,9 @@ function NewMyKeyDialog({ page, onClose, onSaved }: { page: MyPage; onClose: () 
     <Dialog
       title="New key"
       onClose={onClose}
+      busy={busy}
       footer={<>
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn primary" disabled={busy} onClick={submit}>Create key</button>
       </>}
     >

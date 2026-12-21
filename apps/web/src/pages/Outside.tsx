@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { type OutsideCheckResult, type OutsideMode, type OutsideView, api, errorText } from '../api'
 import * as I from '../icons'
 import { Confirm, CopyButton, useData } from '../ui'
@@ -336,6 +336,7 @@ function ProxySteps({ view, address, setAddress, onChanged, showCheck }: GuidePr
 /** The working address, once one is checked: what apps get, with the guide folded away below it. */
 function AddressBox({ view, onChanged, onChange }: { view: OutsideView; onChanged: (v: OutsideView) => void; onChange: () => void }) {
   const [busy, setBusy] = useState(false)
+  const [forgetting, setForgetting] = useState(false)
   const [result, setResult] = useState<OutsideCheckResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const tunnelDown = view.mode === 'tunnel' && view.tunnel.state !== 'connected'
@@ -377,10 +378,19 @@ function AddressBox({ view, onChanged, onChange }: { view: OutsideView; onChange
         </div>
       )}
       <div className="box-foot end">
-        <button type="button" className="link-btn danger" onClick={() => void api<OutsideView>('/outside/address', { method: 'DELETE' }).then(onChanged)}>Forget</button>
+        <button type="button" className="link-btn danger" disabled={busy} onClick={() => setForgetting(true)}>Forget</button>
         <button type="button" className="btn" onClick={onChange}>Change</button>
         <button type="button" className="btn primary" disabled={busy} onClick={() => void checkAgain()}><I.Refresh size={14} />{busy ? 'Checking…' : 'Check again'}</button>
       </div>
+      {forgetting && (
+        <Confirm
+          title="Forget this address?"
+          text={<>Apps stop being given <span className="mono">{view.outsideUrl}</span> until you check an address again. Your {view.mode === 'tunnel' ? 'tunnel' : 'proxy'} setup is kept.</>}
+          action="Forget address"
+          onConfirm={async () => onChanged(await api<OutsideView>('/outside/address', { method: 'DELETE' }))}
+          onClose={() => setForgetting(false)}
+        />
+      )}
     </section>
   )
 }
@@ -394,9 +404,14 @@ export function OutsidePage() {
   const [open, setOpen] = useState(false)
   const [changing, setChanging] = useState(false)
   const watching = view?.mode === 'tunnel' && view.tunnel.tokenSet
-  const live = useData(() => api<OutsideView>('/outside'), [], watching ? 3_000 : undefined)
+  /** When this page last changed the view itself: a poll sent before then carries the old state. */
+  const localAt = useRef(0)
+  const live = useData(async () => {
+    const started = performance.now()
+    return { view: await api<OutsideView>('/outside'), started }
+  }, [], watching ? 3_000 : undefined)
   useEffect(() => {
-    if (live.data) setView(live.data)
+    if (live.data && live.data.started >= localAt.current) setView(live.data.view)
   }, [live.data])
   // Start the domain field from the address already in use, once.
   const savedUrl = view?.outsideUrl ?? ''
@@ -405,6 +420,7 @@ export function OutsidePage() {
   }, [savedUrl])
 
   const update = (v: OutsideView) => {
+    localAt.current = performance.now()
     setView(v)
     if (v.outsideUrl !== view?.outsideUrl) {
       setChanging(false)
@@ -419,8 +435,10 @@ export function OutsidePage() {
     setOpen(false)
     try {
       const v = await api<OutsideView>('/outside/mode', { method: 'PUT', body: { mode } })
+      localAt.current = performance.now()
       setView(v)
-      setAddress(bare(v.outsideUrl))
+      // Keep a half-typed domain when the other way in has no address yet.
+      setAddress((a) => (v.outsideUrl ? bare(v.outsideUrl) : a))
     } catch (err) {
       setError(errorText(err))
     }

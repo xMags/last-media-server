@@ -35,8 +35,9 @@ function UserDialog({ user, libraries, onClose, onSaved }: { user?: User; librar
     <Dialog
       title={user ? 'Edit user' : 'Add user'}
       onClose={onClose}
+      busy={busy}
       footer={<>
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn primary" disabled={busy || !name.trim()} onClick={() => submit()}>{user ? 'Save' : 'Add user'}</button>
       </>}
     >
@@ -101,8 +102,9 @@ export function NewKeyDialog({ users, initialApp = 'halo', onClose, onSaved }: {
     <Dialog
       title="New key"
       onClose={onClose}
+      busy={busy}
       footer={<>
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn primary" disabled={busy || !userId} onClick={submit}>Create key</button>
       </>}
     >
@@ -155,8 +157,9 @@ function InviteDialog({ user, onClose, onSaved }: { user: User; onClose: () => v
       <Dialog
         title={title}
         onClose={onClose}
+        busy={busy}
         footer={<>
-          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
           <button type="button" className="btn primary" disabled={busy} onClick={create}>Create link</button>
         </>}
       >

@@ -1,4 +1,5 @@
-import { type Library, type Overview, type Settings, api } from '../api'
+import { useState } from 'react'
+import { type Library, type Overview, type Settings, api, errorText } from '../api'
 import { formatBytes, formatCount, formatDay } from '../format'
 import * as I from '../icons'
 import { Link } from '../router'
@@ -17,10 +18,24 @@ export function OverviewPage() {
   const { data, error, reload } = useData(() => api<Overview>('/overview'), [], 3000)
   const { data: settings } = useData(() => api<Settings>('/settings'))
 
+  const [starting, setStarting] = useState(false)
+  const [scanError, setScanError] = useState<string | null>(null)
+
   const scanAll = async () => {
-    const libs = await api<Library[]>('/libraries')
-    await Promise.all(libs.map((l) => api(`/libraries/${l.id}/scan`, { method: 'POST' })))
-    void reload()
+    setStarting(true)
+    setScanError(null)
+    try {
+      const libs = await api<Library[]>('/libraries')
+      // Each library on its own, so one that can't start doesn't stop the rest.
+      const results = await Promise.allSettled(libs.map((l) => api(`/libraries/${l.id}/scan`, { method: 'POST' })))
+      const failed = results.flatMap((r, i) => (r.status === 'rejected' ? [`${libs[i]!.name}: ${errorText(r.reason)}`] : []))
+      if (failed.length) setScanError(`Couldn't start every scan. ${failed.join(' ')}`)
+    } catch (err) {
+      setScanError(errorText(err))
+    } finally {
+      setStarting(false)
+      void reload()
+    }
   }
 
   if (!data) return error ? <div className="notice error">{error}</div> : null
@@ -31,8 +46,9 @@ export function OverviewPage() {
     <>
       <header className="page-head">
         <h1>Overview</h1>
-        <button type="button" className="btn" onClick={scanAll}><I.Refresh size={15} />Scan all libraries</button>
+        <button type="button" className="btn" disabled={starting} onClick={() => void scanAll()}><I.Refresh size={15} />{starting ? 'Starting…' : 'Scan all libraries'}</button>
       </header>
+      {scanError && <div className="notice error" role="alert">{scanError}</div>}
 
       <section className="box stats" aria-label="Library totals">
         <div className="stat"><span className="label">Films</span><span className="stat-value">{formatCount(t.films)}</span></div>

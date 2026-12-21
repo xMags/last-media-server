@@ -60,8 +60,9 @@ function LinkDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => 
     <Dialog
       title="Add an add-on"
       onClose={onClose}
+      busy={busy}
       footer={<>
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn primary" disabled={busy || !url.trim()} onClick={() => submit()}>{busy ? 'Checking…' : 'Add add-on'}</button>
       </>}
     >
@@ -85,7 +86,7 @@ function LinkDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => 
  * One group's table. Rows are reordered by dragging their handle, or with the
  * arrow keys while the handle has focus. `onOrder` gets every id of the group.
  */
-function ServiceTable({ group, onToggle, onOrder }: { group: LinkedService[]; onToggle: (link: LinkedService, on: boolean) => void; onOrder: (ids: string[]) => void }) {
+function ServiceTable({ group, pending, onToggle, onOrder }: { group: LinkedService[]; pending: ReadonlySet<string>; onToggle: (link: LinkedService, on: boolean) => void; onOrder: (ids: string[]) => void }) {
   const [dragging, setDragging] = useState<string | null>(null)
   const [over, setOver] = useState<string | null>(null)
   const addons = group[0]?.kind === 'addon'
@@ -158,7 +159,7 @@ function ServiceTable({ group, onToggle, onOrder }: { group: LinkedService[]; on
                   </td>
                   {addons && <td className="num">{catalogs === 0 ? <span className="muted">None</span> : l.hideCatalogs ? <span className="muted">{catalogs} · off Home</span> : catalogs}</td>}
                   <td><StatusChip link={l} /></td>
-                  <td><input type="checkbox" role="switch" className="switch" checked={l.enabled} aria-label={`Use ${l.name}`} onChange={(e) => onToggle(l, e.target.checked)} /></td>
+                  <td><input type="checkbox" role="switch" className="switch" checked={l.enabled} disabled={pending.has(l.id)} aria-label={`Use ${l.name}`} onChange={(e) => onToggle(l, e.target.checked)} /></td>
                 </tr>
               )
             })}
@@ -184,6 +185,18 @@ export function LinkedPage() {
       setError(errorText(err))
     }
     await links.reload()
+  }
+
+  /** Add-ons whose switch was flipped and not yet saved: their switch waits, so two flips can't cross. */
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
+  const toggle = async (l: LinkedService, on: boolean) => {
+    setPending((p) => new Set(p).add(l.id))
+    await act(() => api(`/links/${l.id}`, { method: 'PATCH', body: { enabled: on } }))
+    setPending((p) => {
+      const next = new Set(p)
+      next.delete(l.id)
+      return next
+    })
   }
 
   const order = (kind: LinkedService['kind'], ids: string[]) => {
@@ -219,8 +232,7 @@ export function LinkedPage() {
               <h2>{title}</h2>
               <span className="muted">{hint}</span>
             </div>
-            <ServiceTable group={group} onOrder={(ids) => order(kind, ids)}
-              onToggle={(l, on) => act(() => api(`/links/${l.id}`, { method: 'PATCH', body: { enabled: on } }))} />
+            <ServiceTable group={group} pending={pending} onOrder={(ids) => order(kind, ids)} onToggle={(l, on) => void toggle(l, on)} />
           </section>
         )
       })}
@@ -258,8 +270,9 @@ function ChangeDialog({ link, onClose, onSaved }: { link: LinkedServiceDetail; o
     <Dialog
       title={addon ? 'Change address' : 'Change address or key'}
       onClose={onClose}
+      busy={busy}
       footer={<>
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn primary" disabled={busy || !ready} onClick={() => submit()}>{busy ? 'Checking…' : 'Save'}</button>
       </>}
     >
@@ -357,15 +370,18 @@ export function LinkedDetailPage({ id }: { id: string }) {
   const [changing, setChanging] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   const patch = async (body: Record<string, unknown>) => {
     setActionError(null)
+    setSaving(true)
     try {
       await api(`/links/${id}`, { method: 'PATCH', body })
     } catch (err) {
       setActionError(errorText(err))
     }
     await reload()
+    setSaving(false)
   }
 
   const test = async () => {
@@ -383,8 +399,8 @@ export function LinkedDetailPage({ id }: { id: string }) {
 
   const back = <Link to="/addons" className="back-link"><I.Back size={15} />Add-ons</Link>
 
-  if (error) return <>{back}<div className="notice error" role="alert">{error}</div></>
-  if (!link) return back
+  // A failed first load replaces the page; a failed refresh keeps what is shown and says so.
+  if (!link) return error ? <>{back}<div className="notice error" role="alert">{error}</div></> : back
 
   const addon = link.kind === 'addon'
   const facts = link.addon
@@ -401,16 +417,16 @@ export function LinkedDetailPage({ id }: { id: string }) {
         </div>
         <StatusChip link={link} />
       </header>
-      {actionError && <div className="notice error" role="alert">{actionError}</div>}
+      {(actionError ?? error) && <div className="notice error" role="alert">{actionError ?? error}</div>}
 
       <section className="box">
         <h2>Settings</h2>
         <Setting label="Use this add-on" hint={link.enabled ? 'On for everyone using this server.' : 'Off: apps get nothing from it.'} htmlFor="svc-on">
-          <input id="svc-on" type="checkbox" role="switch" className="switch" checked={link.enabled} onChange={(e) => void patch({ enabled: e.target.checked })} />
+          <input id="svc-on" type="checkbox" role="switch" className="switch" checked={link.enabled} disabled={saving} onChange={(e) => void patch({ enabled: e.target.checked })} />
         </Setting>
         {addon && catalogs.length > 0 && (
           <Setting label="Show on Home" hint={link.hideCatalogs ? 'Its catalogues stay off Home in Halo for everyone. Streams, details and subtitles still come from it.' : 'Its catalogues appear as rows on Home in Halo.'} htmlFor="svc-home">
-            <input id="svc-home" type="checkbox" role="switch" className="switch" checked={!link.hideCatalogs} onChange={(e) => void patch({ hideCatalogs: !e.target.checked })} />
+            <input id="svc-home" type="checkbox" role="switch" className="switch" checked={!link.hideCatalogs} disabled={saving} onChange={(e) => void patch({ hideCatalogs: !e.target.checked })} />
           </Setting>
         )}
         <NameSetting link={link} onSaved={reload} />

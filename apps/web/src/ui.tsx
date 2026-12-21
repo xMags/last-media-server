@@ -29,20 +29,32 @@ export function useData<T>(load: () => Promise<T>, deps: unknown[] = [], pollMs?
   return { data, error, reload }
 }
 
-export function Dialog({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+/**
+ * A centred dialog. While `busy` (a save in flight) it can't be closed, so the
+ * answer isn't lost: a new key shown once, for instance.
+ */
+export function Dialog({ title, onClose, children, footer, wide, busy = false }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; busy?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
+  // Read through refs, so the effect below runs once: re-running it on every render moved focus back to the first field.
+  const close = useRef(onClose)
+  close.current = onClose
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+  const tryClose = () => {
+    if (!busyRef.current) close.current()
+  }
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !busyRef.current && close.current()
     window.addEventListener('keydown', onKey)
     ref.current?.querySelector<HTMLElement>('input, select, textarea, button.primary')?.focus()
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [])
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={ref} className={`dialog${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && tryClose()}>
+      <div ref={ref} className={`dialog${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} aria-busy={busy || undefined}>
         <div className="dialog-head">
           <h2>{title}</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><I.Close /></button>
+          <button type="button" className="icon-btn" onClick={tryClose} disabled={busy} aria-label="Close"><I.Close /></button>
         </div>
         <div className="dialog-body">{children}</div>
         {footer && <div className="dialog-foot">{footer}</div>}
@@ -69,8 +81,9 @@ export function Confirm({ title, text, action, onConfirm, onClose }: { title: st
     <Dialog
       title={title}
       onClose={onClose}
+      busy={busy}
       footer={<>
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn danger" disabled={busy} onClick={go}>{action}</button>
       </>}
     >

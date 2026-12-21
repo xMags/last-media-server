@@ -56,9 +56,10 @@ function FixDialog({ item, onClose, onSaved }: { item: AttentionItem; onClose: (
     <Dialog
       title="Fix match"
       onClose={onClose}
+      busy={busy}
       wide
       footer={<>
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn primary" disabled={busy || !picked} onClick={save}>Save match</button>
       </>}
     >
@@ -95,7 +96,10 @@ function FixDialog({ item, onClose, onSaved }: { item: AttentionItem; onClose: (
 
 export function AttentionPage() {
   const [view, setView] = useState<'open' | 'ignored'>('open')
-  const { data, error, reload } = useData(() => api<AttentionItem[]>(`/attention${view === 'ignored' ? '?status=ignored' : ''}`), [view])
+  const loaded = useData(async () => ({ view, items: await api<AttentionItem[]>(`/attention${view === 'ignored' ? '?status=ignored' : ''}`) }), [view])
+  const { error, reload } = loaded
+  // Rows belong to the list they were fetched for: after switching, the old list isn't shown with the new list's buttons.
+  const data = loaded.data?.view === view ? loaded.data.items : null
   const [fixing, setFixing] = useState<AttentionItem | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 

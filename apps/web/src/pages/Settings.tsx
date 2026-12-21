@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
+import { type FormEvent, type ReactNode, useState } from 'react'
 import { type Settings, api, errorText } from '../api'
 import { useServerStatus } from '../serverStatus'
 import { type ThemeChoice, setThemeChoice, themeChoice } from '../theme'
@@ -40,20 +40,24 @@ function AppearanceBox() {
   )
 }
 
-function ServerBox({ settings, onSaved }: { settings: Settings; onSaved: () => void }) {
+function ServerBox({ settings }: { settings: Settings }) {
   const [serverName, setServerName] = useState(settings.serverName)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
   const save = async (e: FormEvent) => {
     e.preventDefault()
     setError(null)
+    setBusy(true)
     try {
-      await api('/settings', { method: 'PATCH', body: { serverName } })
+      const saved = await api<Settings>('/settings', { method: 'PATCH', body: { serverName } })
+      setServerName(saved.serverName)
       setSavedAt(Date.now())
-      onSaved()
     } catch (err) {
       setError(errorText(err))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -66,26 +70,31 @@ function ServerBox({ settings, onSaved }: { settings: Settings; onSaved: () => v
       <Setting label="Outside access" hint={settings.outsideUrl ? <span className="mono">{settings.outsideUrl}</span> : 'Home network only.'}>
         <Link to="/outside" className="btn">{settings.outsideUrl ? 'Manage' : 'Set up'}</Link>
       </Setting>
-      <Footer error={error} savedAt={savedAt}><button type="submit" className="btn primary">Save</button></Footer>
+      <Footer error={error} savedAt={savedAt}><button type="submit" className="btn primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button></Footer>
     </form>
   )
 }
 
-function ScanningBox({ settings, onSaved }: { settings: Settings; onSaved: () => void }) {
+function ScanningBox({ settings }: { settings: Settings }) {
   const [watch, setWatch] = useState(settings.watchFolders)
   const [hours, setHours] = useState(String(settings.rescanHours))
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
   const save = async (e: FormEvent) => {
     e.preventDefault()
     setError(null)
+    setBusy(true)
     try {
-      await api('/settings', { method: 'PATCH', body: { watchFolders: watch, rescanHours: Number(hours) } })
+      const saved = await api<Settings>('/settings', { method: 'PATCH', body: { watchFolders: watch, rescanHours: Number(hours) } })
+      setWatch(saved.watchFolders)
+      setHours(String(saved.rescanHours))
       setSavedAt(Date.now())
-      onSaved()
     } catch (err) {
       setError(errorText(err))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -105,7 +114,7 @@ function ScanningBox({ settings, onSaved }: { settings: Settings; onSaved: () =>
           <option value="168">Every week</option>
         </select>
       </Setting>
-      <Footer error={error} savedAt={savedAt}><button type="submit" className="btn primary">Save</button></Footer>
+      <Footer error={error} savedAt={savedAt}><button type="submit" className="btn primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button></Footer>
     </form>
   )
 }
@@ -114,6 +123,7 @@ export function PasswordBox() {
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [again, setAgain] = useState('')
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
@@ -121,12 +131,15 @@ export function PasswordBox() {
     e.preventDefault()
     setError(null)
     if (next !== again) return setError("The new passwords don't match.")
+    setBusy(true)
     try {
       await api('/auth/password', { body: { current, next } })
       setCurrent(''); setNext(''); setAgain('')
       setSavedAt(Date.now())
     } catch (err) {
       setError(errorText(err))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -142,7 +155,7 @@ export function PasswordBox() {
       <Setting label="New password again" htmlFor="p-again">
         <input id="p-again" className="input" type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" required />
       </Setting>
-      <Footer error={error} savedAt={savedAt}><button type="submit" className="btn primary">Change password</button></Footer>
+      <Footer error={error} savedAt={savedAt}><button type="submit" className="btn primary" disabled={busy}>{busy ? 'Changing…' : 'Change password'}</button></Footer>
     </form>
   )
 }
@@ -164,10 +177,9 @@ function AboutBox({ settings }: { settings: Settings }) {
 }
 
 export function SettingsPage() {
-  const { data, error, reload } = useData(() => api<Settings>('/settings'))
-  const [key, setKey] = useState(0)
-  // Re-mount the forms when fresh settings arrive after a save elsewhere.
-  useEffect(() => setKey((k) => k + 1), [data])
+  // Loaded once; each box then keeps its own fields from its own save, so saving one
+  // never wipes what is being typed in another.
+  const { data, error } = useData(() => api<Settings>('/settings'))
 
   return (
     <>
@@ -175,9 +187,9 @@ export function SettingsPage() {
       {error && <div className="notice error">{error}</div>}
       <AppearanceBox />
       {data && (
-        <div key={key} className="form" style={{ gap: 20 }}>
-          <ServerBox settings={data} onSaved={reload} />
-          <ScanningBox settings={data} onSaved={reload} />
+        <div className="form" style={{ gap: 20 }}>
+          <ServerBox settings={data} />
+          <ScanningBox settings={data} />
           <PasswordBox />
           <AboutBox settings={data} />
 

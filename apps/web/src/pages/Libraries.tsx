@@ -59,9 +59,10 @@ function LibraryDialog({ lib, onClose, onSaved }: { lib?: Library; onClose: () =
     <Dialog
       title={lib ? 'Edit library' : 'Add library'}
       onClose={onClose}
+      busy={busy}
       wide
       footer={<>
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn primary" disabled={busy || !name.trim() || !folders.length} onClick={() => submit()}>{lib ? 'Save' : 'Add and scan'}</button>
       </>}
     >
