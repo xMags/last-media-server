@@ -3,7 +3,7 @@ import { type OutsideCheckResult, type OutsideMode, type OutsideView, api, error
 import * as I from '../icons'
 import { Confirm, CopyButton, useData } from '../ui'
 
-const CLOUDFLARE_DASHBOARD = 'https://one.dash.cloudflare.com/'
+const CLOUDFLARE_DASHBOARD = 'https://dash.cloudflare.com/'
 
 const TUNNEL_STATE: Record<OutsideView['tunnel']['state'], { label: string; tone: string }> = {
   off: { label: 'Off', tone: 'idle' },
@@ -100,6 +100,7 @@ function TokenForm({ view, onSaved }: { view: OutsideView; onSaved: (v: OutsideV
 function TunnelBox({ view, onChanged }: { view: OutsideView; onChanged: (v: OutsideView) => void }) {
   const state = TUNNEL_STATE[view.tunnel.state]
   const service = `localhost:${view.port}`
+  const serviceUrl = `http://${service}`
   return (
     <section className="box">
       <div className="box-head">
@@ -110,7 +111,7 @@ function TunnelBox({ view, onChanged }: { view: OutsideView; onChanged: (v: Outs
         <li>
           <div className="guide-title">Create a tunnel in Cloudflare</div>
           <div className="guide-text">
-            Open <a href={CLOUDFLARE_DASHBOARD} target="_blank" rel="noopener noreferrer">Cloudflare Zero Trust <I.External size={12} /></a>, go to <b>Networks</b>, then <b>Tunnels</b>, and create a tunnel of type <b>Cloudflared</b>. Name it anything, for example Last Media Server.
+            Open the <a href={CLOUDFLARE_DASHBOARD} target="_blank" rel="noopener noreferrer">Cloudflare dashboard <I.External size={12} /></a>, go to <b>Networking</b>, then <b>Tunnels</b>, and create a tunnel of type <b>Cloudflared</b>. Name it anything, for example Last Media Server.
           </div>
         </li>
         <li>
@@ -122,7 +123,7 @@ function TunnelBox({ view, onChanged }: { view: OutsideView; onChanged: (v: Outs
         <li>
           <div className="guide-title">Give the tunnel your domain</div>
           <div className="guide-text">
-            In Cloudflare, select <b>Next</b> after the install command. That opens the page where the tunnel gets its address. If you already left it, open the tunnel from <b>Networks</b>, <b>Tunnels</b>, select <b>Edit</b>, then <b>Published application routes</b> and <b>Add a published application route</b>. Fill it in like this:
+            When the status above says <b>Connected</b>, open your tunnel in Cloudflare (<b>Networking</b>, <b>Tunnels</b>, then the tunnel's name). In its <b>Routes</b> box, select <b>Add route</b>, then <b>Published application</b>. Fill it in like this:
           </div>
           <dl className="cf-fields">
             <dt>Subdomain</dt>
@@ -131,12 +132,11 @@ function TunnelBox({ view, onChanged }: { view: OutsideView; onChanged: (v: Outs
             <dd><span className="muted">Pick your domain from the list</span></dd>
             <dt>Path</dt>
             <dd><span className="muted">Leave empty</span></dd>
-            <dt>Type</dt>
-            <dd><code className="code-chip">HTTP</code><span className="muted">not HTTPS</span></dd>
-            <dt>URL</dt>
-            <dd><code className="code-chip">{service}</code><CopyButton text={service} /></dd>
+            <dt>Service URL</dt>
+            <dd><code className="code-chip">{serviceUrl}</code><CopyButton text={serviceUrl} /></dd>
           </dl>
-          <div className="guide-text">Then select <b>Save</b>. Cloudflare creates the DNS record for you. Your address is the subdomain and domain together, for example <b>media.example.com</b>.</div>
+          <div className="guide-text">If the form has a separate <b>Type</b> box, pick <b>HTTP</b> (not HTTPS) and enter <b>{service}</b> as the URL.</div>
+          <div className="guide-text">Then save the route. Cloudflare creates the DNS record for you. Your address is the subdomain and domain together, for example <b>media.example.com</b>.</div>
           <ul className="guide-tips">
             <li>Use one name in front of your domain. A longer one such as media.home.example.com needs a paid certificate from Cloudflare, so HTTPS fails without it.</li>
             <li>Don't put a Cloudflare Access login in front of this address. Your apps sign in to this server themselves, and Access would block them.</li>
