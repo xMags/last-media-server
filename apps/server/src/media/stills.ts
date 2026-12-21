@@ -129,22 +129,24 @@ export class VideoStills {
   }
 
   private async queued<T>(task: () => Promise<T>): Promise<T> {
+    // A finishing task hands its slot straight to the next waiter, so `active` never passes the limit.
     if (this.active >= this.concurrency) await new Promise<void>((resolve) => this.waiting.push(resolve))
-    this.active++
+    else this.active++
     try {
       return await task()
     } finally {
-      this.active--
-      this.waiting.shift()?.()
+      const next = this.waiting.shift()
+      if (next) next()
+      else this.active--
     }
   }
 
   private async make(src: StillSource, key: string): Promise<void> {
-    fs.mkdirSync(this.dir, { recursive: true })
     const tag = `${process.pid}${Math.random().toString(36).slice(2, 8)}`
     const parts = { poster: `${this.fileFor(key, 'poster')}.part-${tag}`, wide: `${this.fileFor(key, 'wide')}.part-${tag}` }
     const at = stillTime(src.durationSec)
     try {
+      fs.mkdirSync(this.dir, { recursive: true })
       // A guessed time past the end gives no frame; the start always has one.
       let ok = (await this.maker(src.path, at, parts)) && bothJpeg(parts)
       if (!ok && at > 0) ok = (await this.maker(src.path, 0, parts)) && bothJpeg(parts)

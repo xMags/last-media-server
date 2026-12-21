@@ -1,0 +1,180 @@
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { PasswordSignIn, limitKey } from '../src/auth/passwordSignIn.js'
+import { albums, mediaFiles, titles } from '../src/db/schema.js'
+import { isBrowsable } from '../src/library/folders.js'
+import type { TagReader } from '../src/library/music.js'
+import { walkFiles } from '../src/library/walk.js'
+import { isPrivateAddress } from '../src/links/http.js'
+import { type MetadataProvider, MetadataUnavailable } from '../src/metadata/provider.js'
+import { fakeMetadata, setupLibraries, writeFile } from './fixtures.js'
+import { makeServer } from './helpers.js'
+
+describe('sign-in limits', () => {
+  it('keys IPv6 addresses by their /64 and IPv4 as is', () => {
+    expect(limitKey('203.0.113.9')).toBe('203.0.113.9')
+    expect(limitKey('::ffff:203.0.113.9')).toBe('203.0.113.9')
+    expect(limitKey('2001:db8:1:2:aaaa::1')).toBe('2001:db8:1:2::/64')
+    expect(limitKey('2001:db8:1:2::ffff')).toBe('2001:db8:1:2::/64')
+    expect(limitKey('2001:db8::1')).toBe('2001:db8:0:0::/64')
+  })
+
+  it('counts guesses that arrive together, before any password is checked', async () => {
+    const s = makeServer()
+    await s.claim('Dev', 'correct horse')
+    const signIn = new PasswordSignIn(s.deps.db)
+    const results = await Promise.all(Array.from({ length: 25 }, () => signIn.check('Dev', 'wrong guess', '203.0.113.9')))
+    expect(results.filter((r) => !r.ok && r.retryAfter === 0)).toHaveLength(10)
+    expect(results.filter((r) => !r.ok && r.retryAfter > 0)).toHaveLength(15)
+  })
+
+  it('lets an address that signed in before past a flood of guesses from elsewhere', async () => {
+    const s = makeServer()
+    await s.claim('Dev', 'correct horse')
+    const signIn = new PasswordSignIn(s.deps.db)
+    expect((await signIn.check('Dev', 'correct horse', '198.51.100.1')).ok).toBe(true)
+    for (let i = 0; i < 100; i++) await signIn.check('Nobody', 'x', `203.0.113.${i % 250}`)
+    // A newcomer meets the all-address ceiling; the known address does not.
+    expect(await signIn.check('Dev', 'correct horse', '192.0.2.50')).toMatchObject({ ok: false })
+    expect((await signIn.check('Dev', 'correct horse', '198.51.100.1')).ok).toBe(true)
+  })
+
+  it('takes back the count of a correct sign-in', async () => {
+    const s = makeServer()
+    await s.claim('Dev', 'correct horse')
+    const signIn = new PasswordSignIn(s.deps.db)
+    for (let i = 0; i < 110; i++) expect((await signIn.check('Dev', 'correct horse', '198.51.100.1')).ok).toBe(true)
+  }, 60_000)
+})
+
+describe('linked service addresses', () => {
+  it.each([
+    ['::ffff:7f00:1', true], ['::ffff:c0a8:101', true], ['0:0:0:0:0:ffff:a00:1', true], ['::7f00:1', true], ['::', true],
+    ['::ffff:808:808', false], ['2606:4700::1111', false],
+  ])('treats %s as private: %s', (ip, expected) => expect(isPrivateAddress(ip)).toBe(expected))
+})
+
+describe('folders the scanner and picker skip', () => {
+  it.each([
+    ['@eaDir', false], ['#recycle', false], ['$RECYCLE.BIN', false], ['.git', false], ['Windows', false],
+    ['$uicideboy$', true], ['#1 Hits', true], ['@Home', true], ['~Archive', true], ['Films', true],
+  ])('%s browsable: %s', (name, expected) => expect(isBrowsable(name)).toBe(expected))
+
+  it('follows a linked file only when it stays inside the folder', async (ctx) => {
+    const s = makeServer()
+    const root = s.deps.env.mediaRoot
+    const inside = writeFile(root, 'lib/real.mkv')
+    const outside = writeFile(path.dirname(root), 'secret.txt')
+    try {
+      fs.symlinkSync(inside, path.join(root, 'lib', 'alias.mkv'), 'file')
+      fs.symlinkSync(outside, path.join(root, 'lib', 'escape.mkv'), 'file')
+    } catch {
+      ctx.skip() // Windows without symlink rights.
+    }
+    const found: string[] = []
+    for await (const f of walkFiles(path.join(root, 'lib'))) found.push(path.basename(f))
+    expect(found.sort()).toEqual(['alias.mkv', 'real.mkv'])
+  })
+
+  it('keeps the files of a sub-folder that failed to open', async () => {
+    const { s, root, cookie, movies } = await setupLibraries()
+    const before = s.deps.db.select().from(mediaFiles).all().length
+    const real = fsp.opendir.bind(fsp)
+    const spy = vi.spyOn(fsp, 'opendir').mockImplementation(async (p, o) => {
+      if (String(p).includes('The Long Harbour')) throw Object.assign(new Error('share went away'), { code: 'EIO' })
+      return real(p, o)
+    })
+    try {
+      await s.request(`/api/libraries/${movies.id}/scan`, { method: 'POST', body: {}, cookie })
+      await s.deps.scanner.whenIdle()
+    } finally {
+      spy.mockRestore()
+    }
+    expect(s.deps.db.select().from(mediaFiles).all().length).toBe(before)
+    // A folder that is really gone is removed as before.
+    fs.rmSync(path.join(root, 'movies', 'The Long Harbour (2019)'), { recursive: true })
+    await s.request(`/api/libraries/${movies.id}/scan`, { method: 'POST', body: {}, cookie })
+    await s.deps.scanner.whenIdle()
+    expect(s.deps.db.select().from(mediaFiles).all().length).toBe(before - 1)
+  })
+})
+
+describe('scan queue', () => {
+  it('scans again when asked during a scan', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    let probes = 0
+    const { s, root, cookie, movies } = await setupLibraries()
+    // Hold the next scan inside a probe, add a file, then ask again.
+    s.deps.scanner['deps'].prober = async () => {
+      probes++
+      if (probes === 1) await gate
+      return null
+    }
+    writeFile(root, 'movies/first.mkv')
+    await s.request(`/api/libraries/${movies.id}/scan`, { method: 'POST', body: {}, cookie })
+    await vi.waitFor(() => expect(probes).toBe(1))
+    writeFile(root, 'movies/zz-late.mkv')
+    await s.request(`/api/libraries/${movies.id}/scan`, { method: 'POST', body: {}, cookie })
+    release()
+    await s.deps.scanner.whenIdle()
+    const paths = s.deps.db.select({ p: mediaFiles.path }).from(mediaFiles).all().map((r) => path.basename(r.p))
+    expect(paths).toContain('zz-late.mkv')
+  })
+})
+
+describe('catalogue outages', () => {
+  it('records nothing when the catalogue is down, and matches on the next scan', async () => {
+    let down = true
+    const flaky: MetadataProvider = {
+      search: async (t, q) => {
+        if (down) throw new MetadataUnavailable()
+        return fakeMetadata.search(t, q)
+      },
+      get: async (t, id) => {
+        if (down) throw new MetadataUnavailable()
+        return fakeMetadata.get(t, id)
+      },
+    }
+    const s = makeServer({ metadata: flaky })
+    writeFile(s.deps.env.mediaRoot, 'movies/The Long Harbour (2019)/The Long Harbour (2019).mkv', 5000)
+    const cookie = await s.claim()
+    const lib = await (await s.request('/api/libraries', { body: { name: 'Films', kind: 'movies', folders: ['movies'] }, cookie })).json()
+    await s.deps.scanner.whenIdle()
+    expect(s.deps.db.select().from(titles).get()).toMatchObject({ imdbId: null, metaCheckedAt: null })
+    expect(s.deps.db.select().from(mediaFiles).get()?.problem).toBeNull()
+    down = false
+    await s.request(`/api/libraries/${lib.id}/scan`, { method: 'POST', body: {}, cookie })
+    await s.deps.scanner.whenIdle()
+    expect(s.deps.db.select().from(titles).get()?.imdbId).toBe('tt1111111')
+  })
+})
+
+describe('music covers', () => {
+  it('gives disc folders the cover of the album folder above them', async () => {
+    const reader: TagReader = async (file) =>
+      ({ common: { title: path.basename(file), artist: 'Band', album: 'Double', trackNumber: 1 }, format: { duration: 60 } }) as never
+    const s = makeServer({ tagReader: reader })
+    const root = s.deps.env.mediaRoot
+    writeFile(root, 'music/Band/Double/CD1/01.flac', 3000)
+    writeFile(root, 'music/Band/Double/CD2/01.flac', 3000)
+    writeFile(root, 'music/Band/Double/cover.jpg', 30)
+    const cookie = await s.claim()
+    await s.request('/api/libraries', { body: { name: 'Music', kind: 'music', folders: ['music'] }, cookie })
+    await s.deps.scanner.whenIdle()
+    const album = s.deps.db.select().from(albums).get()
+    expect(album?.coverPath).toBe(path.join(root, 'music/Band/Double/cover.jpg'))
+  })
+})
+
+describe('request size limits', () => {
+  it('refuses oversized Subsonic and Halo bodies before reading them', async () => {
+    const s = makeServer()
+    const sub = await s.request('/rest/ping.view', { method: 'POST', body: 'u=a&p=b&x=' + 'a'.repeat(70 * 1024), headers: { 'content-type': 'application/x-www-form-urlencoded' } })
+    expect(sub.status).toBe(413)
+    const halo = await s.request('/halo/library', { method: 'PUT', body: 'x'.repeat(9 * 1024 * 1024) })
+    expect(halo.status).toBe(413)
+  })
+})

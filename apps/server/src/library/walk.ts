@@ -1,14 +1,17 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { isBrowsable } from './folders.js'
+import { isBrowsable, isWithin } from './folders.js'
 
 /**
  * Yields every regular file under `root`. Symlinked folders are not followed
  * (they can loop or point outside the media root); symlinked files are.
- * Unreadable sub-folders are skipped; an unreadable root throws.
+ * Unreadable sub-folders are skipped and added to `unread` (unless they were
+ * simply deleted), so the caller can keep what it knew about them; an
+ * unreadable root throws.
  */
-export async function* walkFiles(root: string, signal?: AbortSignal): AsyncGenerator<string> {
+export async function* walkFiles(root: string, signal?: AbortSignal, unread?: string[]): AsyncGenerator<string> {
   const stack = [root]
+  const rootReal = await fs.realpath(root).catch(() => root)
   let first = true
   while (stack.length) {
     if (signal?.aborted) return
@@ -18,6 +21,7 @@ export async function* walkFiles(root: string, signal?: AbortSignal): AsyncGener
       handle = await fs.opendir(dir)
     } catch (err) {
       if (first) throw err
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') unread?.push(dir)
       continue
     }
     first = false
@@ -30,7 +34,11 @@ export async function* walkFiles(root: string, signal?: AbortSignal): AsyncGener
       } else if (entry.isFile()) {
         yield full
       } else if (entry.isSymbolicLink()) {
-        const st = await fs.stat(full).catch(() => null)
+        // Followed only when it points at a file inside this folder: a link to anything
+        // else on the system (the server's own config, say) must never be served.
+        const real = await fs.realpath(full).catch(() => null)
+        if (!real || !isWithin(rootReal, real)) continue
+        const st = await fs.stat(real).catch(() => null)
         if (st?.isFile()) yield full
       }
     }

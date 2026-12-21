@@ -14,6 +14,8 @@ type Writer = Pick<Db, 'select' | 'insert' | 'update'>
 
 export const AUDIO_EXTENSIONS = new Set(['.mp3', '.flac', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.wav', '.aiff', '.aif', '.wma', '.alac', '.ape', '.wv'])
 const COVER_NAMES = new Set(['cover', 'folder', 'front', 'album', 'albumart', 'albumartsmall'])
+/** Disc folders inside an album folder: CD1, Disc 2, disk_3, DVD 1. */
+const DISC_DIR = /^(cd|dis[ck]|dvd)[\s._-]*\d{1,2}\b/i
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp'])
 export const UNKNOWN_ARTIST = 'Unknown artist'
 export const VARIOUS_ARTISTS = 'Various Artists'
@@ -138,6 +140,11 @@ export class MusicScanner implements KindScanner {
     private readonly read: TagReader = readTags,
   ) {}
 
+  /** A new scan starts clean: what a stopped or failed one gathered is dropped. */
+  start(lib: LibraryRow): void {
+    this.dirs.delete(lib.id)
+  }
+
   private dir(libraryId: number, dir: string): DirState {
     let lib = this.dirs.get(libraryId)
     if (!lib) this.dirs.set(libraryId, (lib = new Map()))
@@ -231,6 +238,9 @@ export class MusicScanner implements KindScanner {
     const under = (p: string) => okFolders.some((r) => p === r || p.startsWith(r.endsWith(path.sep) ? r : r + path.sep))
 
     db.transaction((tx) => {
+      // Each album's cover, decided once per scan: a folder that has one wins over one that
+      // doesn't, so disc folders without a cover can't clear it.
+      const covers = new Map<number, string | null>()
       for (const [dir, d] of seen) {
         if (!under(dir) || d.tracks.size === 0) continue
         const ids = [...d.tracks.values()]
@@ -238,10 +248,14 @@ export class MusicScanner implements KindScanner {
         for (const [base, trackId] of d.tracks) {
           tx.update(tracks).set({ lyricsPath: d.lrc.get(base) ?? null }).where(eq(tracks.id, trackId)).run()
         }
-        // A cover file covers the albums of the tracks beside it.
-        const albumIds = tx.select({ albumId: tracks.albumId }).from(tracks).where(inArray(tracks.id, ids)).all().map((r) => r.albumId)
-        if (albumIds.length) tx.update(albums).set({ coverPath: d.cover }).where(inArray(albums.id, [...new Set(albumIds)])).run()
+        // A cover file covers the albums of the tracks beside it; for disc folders
+        // (Album/CD1, Album/CD2) one in the folder above counts too.
+        const cover = d.cover ?? (DISC_DIR.test(path.basename(dir)) ? seen.get(path.dirname(dir))?.cover ?? null : null)
+        for (const r of tx.select({ albumId: tracks.albumId }).from(tracks).where(inArray(tracks.id, ids)).all()) {
+          if (!covers.get(r.albumId)) covers.set(r.albumId, cover)
+        }
       }
+      for (const [albumId, coverPath] of covers) tx.update(albums).set({ coverPath }).where(eq(albums.id, albumId)).run()
 
       // Embedded pictures stand in where no cover file was found.
       const needing = tx.select({ id: albums.id }).from(albums).where(and(eq(albums.libraryId, lib.id), isNull(albums.coverPath))).all()

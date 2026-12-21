@@ -4,9 +4,20 @@ import { z } from 'zod'
 import { newPublicId } from '../auth/tokens.js'
 import type { AppDeps, AppEnv } from '../context.js'
 import { libraries, mediaFiles, titles } from '../db/schema.js'
+import { MetadataUnavailable } from '../metadata/provider.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
 import { requireOwner } from './middleware.js'
+
+/** A catalogue outage becomes a clear "try again" instead of a failed request. */
+async function catalogue<T>(ask: () => Promise<T>): Promise<T> {
+  try {
+    return await ask()
+  } catch (err) {
+    if (err instanceof MetadataUnavailable) throw new ApiError(503, 'catalogue_down', "The catalogue can't be reached right now. Try again in a minute.")
+    throw err
+  }
+}
 
 const MatchBody = z.object({
   imdbId: z.string().regex(/^tt\d{5,10}$/, 'Pick a result from the list.'),
@@ -63,7 +74,7 @@ export function attentionRoutes(deps: AppDeps) {
     const { file, library } = findFile(c.req.param('id'))
     if (library.kind === 'music') throw new ApiError(400, 'wrong_kind', 'Music is matched from its tags.')
     const type = library.kind === 'shows' ? ('show' as const) : ('movie' as const)
-    const detail = await deps.metadata.get(type, body.imdbId)
+    const detail = await catalogue(() => deps.metadata.get(type, body.imdbId))
     if (!detail) throw new ApiError(404, 'not_in_catalogue', "That title couldn't be found. Try another result.")
 
     const existing = db
@@ -143,7 +154,7 @@ export function metadataRoutes(deps: AppDeps) {
     const q = (c.req.query('q') ?? '').trim().slice(0, 200)
     const type = c.req.query('type') === 'show' ? 'show' : 'movie'
     if (!q) return c.json([])
-    return c.json(await deps.metadata.search(type, q))
+    return c.json(await catalogue(() => deps.metadata.search(type, q)))
   })
   return app
 }

@@ -25,7 +25,19 @@ export interface MetaDetail extends MetaCandidate {
   episodes: MetaEpisode[]
 }
 
-/** Where titles, artwork and episode lists come from. Swappable so tests run offline. */
+/**
+ * The catalogue couldn't be asked (offline, timed out, overloaded). Unlike a
+ * null or empty answer, this says nothing about the title, so it must not be
+ * recorded as "no match".
+ */
+export class MetadataUnavailable extends Error {
+  constructor(message = "The catalogue can't be reached right now.") {
+    super(message)
+    this.name = 'MetadataUnavailable'
+  }
+}
+
+/** Where titles, artwork and episode lists come from. Swappable so tests run offline. Throws MetadataUnavailable when it can't answer. */
 export interface MetadataProvider {
   search(type: MetaType, query: string): Promise<MetaCandidate[]>
   get(type: MetaType, imdbId: string): Promise<MetaDetail | null>

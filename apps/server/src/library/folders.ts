@@ -32,11 +32,18 @@ export async function resolveMediaFolder(mediaRoot: string, input: string): Prom
 const SYSTEM_DIRS = new Set([
   'windows', 'program files', 'program files (x86)', 'programdata', 'appdata', 'perflogs', 'recovery',
   'system volume information', 'documents and settings', 'config.msi', 'msocache', 'node_modules', 'lost+found',
+  // Recycle bins, snapshots and thumbnail stores of Windows and NAS systems (Synology, QNAP, others).
+  '$recycle.bin', '$windows.~bt', '$windows.~ws', '$sysreset', '$winreagent', '$getcurrent',
+  '@eadir', '@recycle', '@recently-snapshot', '@sharebin', '@tmp', '#recycle', '#snapshot',
 ])
 
-/** Whether the picker shows this folder: not hidden, not NAS housekeeping, not a system folder. */
+/**
+ * Whether the picker shows, and scans enter, this folder: not hidden (a dot
+ * name), not a system folder, not NAS housekeeping. Exact names only, so real
+ * folders such as "$uicideboy$" or "#1 Record" are kept.
+ */
 export function isBrowsable(name: string): boolean {
-  if (/^[.@#$~]/.test(name)) return false
+  if (name.startsWith('.')) return false
   return !SYSTEM_DIRS.has(name.toLowerCase())
 }
 

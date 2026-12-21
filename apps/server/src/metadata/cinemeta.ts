@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { Logger } from '../log.js'
-import type { MetaCandidate, MetaDetail, MetaType, MetadataProvider } from './provider.js'
+import { type MetaCandidate, type MetaDetail, type MetaType, type MetadataProvider, MetadataUnavailable } from './provider.js'
 
 /**
  * The public Stremio catalogue (the same source Halo shows by default). Needs no
@@ -59,12 +59,22 @@ export function createCinemeta(log: Logger, fetchImpl: typeof fetch = fetch): Me
 
   const getJson = async (url: string): Promise<unknown> => {
     await throttle()
+    let res: Response
     try {
-      const res = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: 'application/json' } })
-      if (!res.ok) return null
-      return await res.json()
+      res = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: 'application/json' } })
     } catch (err) {
       log.warn('Metadata lookup failed', { url, error: (err as Error).message })
+      throw new MetadataUnavailable()
+    }
+    // Overloaded or failing: no answer about the title. Any other refusal means it isn't there.
+    if (res.status === 429 || res.status >= 500) {
+      log.warn('Metadata lookup failed', { url, status: res.status })
+      throw new MetadataUnavailable()
+    }
+    if (!res.ok) return null
+    try {
+      return await res.json()
+    } catch {
       return null
     }
   }

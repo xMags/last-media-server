@@ -87,6 +87,8 @@ export class ScanScheduler {
     if (hours <= 0) return
     const cutoff = this.now().getTime() - hours * 60 * 60 * 1000
     for (const lib of this.db.select({ id: libraries.id, lastScanAt: libraries.lastScanAt }).from(libraries).all()) {
+      // A library being scanned gets its new time when that scan ends; asking again would scan it twice.
+      if (this.scanner.isBusy(lib.id)) continue
       if (!lib.lastScanAt || lib.lastScanAt.getTime() <= cutoff) this.scanner.enqueue(lib.id)
     }
   }

@@ -8,7 +8,7 @@ import type { Logger } from '../log.js'
 import type { ArtworkCache } from '../metadata/artwork.js'
 import { stillSources, type VideoStills } from '../media/stills.js'
 import { pickCandidate } from '../metadata/cinemeta.js'
-import type { MetaDetail, MetadataProvider } from '../metadata/provider.js'
+import { type MetaDetail, type MetadataProvider, MetadataUnavailable } from '../metadata/provider.js'
 import {
   SUBTITLE_EXTENSIONS,
   VIDEO_EXTENSIONS,
@@ -39,6 +39,8 @@ export interface ScanProgress {
 
 /** Extra work a library kind does during a scan (music adds its own in a later step). */
 export interface KindScanner {
+  /** Called when a scan of the library starts, before any file. */
+  start?(lib: LibraryRow): void
   /** Called for every file that is not a video or subtitle. */
   onFile?(lib: LibraryRow, file: string, gen: number): Promise<void>
   /** Called after the walk finished cleanly. */
@@ -72,6 +74,8 @@ export class Scanner {
   private queue: number[] = []
   private running: { libraryId: number; abort: AbortController; progress: ScanProgress } | null = null
   private idle: Promise<void> = Promise.resolve()
+  /** Libraries asked for again while being scanned: the running scan may have read the old folders, so they go again. */
+  private again = new Set<number>()
 
   constructor(private readonly deps: ScannerDeps) {}
 
@@ -88,7 +92,11 @@ export class Scanner {
   }
 
   enqueue(libraryId: number): void {
-    if (this.isBusy(libraryId)) return
+    if (this.queue.includes(libraryId)) return
+    if (this.running?.libraryId === libraryId) {
+      this.again.add(libraryId)
+      return
+    }
     this.queue.push(libraryId)
     if (!this.running) this.idle = this.pump()
   }
@@ -96,6 +104,7 @@ export class Scanner {
   /** Stops a running scan or removes a queued one. A stopped scan removes nothing. */
   stop(libraryId: number): void {
     this.queue = this.queue.filter((id) => id !== libraryId)
+    this.again.delete(libraryId)
     if (this.running?.libraryId === libraryId) this.running.abort.abort()
   }
 
@@ -119,10 +128,12 @@ export class Scanner {
         await this.scanLibrary(lib, abort.signal)
       } catch (err) {
         this.deps.log.error('Scan failed', { library: lib.name, error: (err as Error).stack ?? String(err) })
-        this.deps.db.update(libraries).set({ lastScanError: 'The scan stopped with an error. See the server log.' }).where(eq(libraries.id, lib.id)).run()
+        // The attempt counts as a scan, so the schedule waits its normal gap instead of retrying every few minutes.
+        this.deps.db.update(libraries).set({ lastScanAt: this.deps.now(), lastScanError: 'The scan stopped with an error. See the server log.' }).where(eq(libraries.id, lib.id)).run()
       } finally {
         this.running = null
       }
+      if (this.again.delete(libraryId) && !this.queue.includes(libraryId)) this.queue.push(libraryId)
     }
   }
 
@@ -133,8 +144,11 @@ export class Scanner {
     const okFolders: string[] = []
     const missing: string[] = []
     const dirs = new Map<string, DirEntry>()
+    /** Sub-folders that failed to open (a network share hiccup): what is under them is kept as it was. */
+    const unread: string[] = []
     const progress = this.running!.progress
     log.info('Scan started', { library: lib.name })
+    if (lib.kind === 'music') this.deps.music?.start?.(lib)
 
     for (const folder of folders) {
       const ok = await fs.stat(folder.path).then((s) => s.isDirectory(), () => false)
@@ -143,7 +157,7 @@ export class Scanner {
         continue
       }
       try {
-        for await (const file of walkFiles(folder.path, signal)) {
+        for await (const file of walkFiles(folder.path, signal, unread)) {
           if (signal.aborted) break
           const ext = path.extname(file).toLowerCase()
           if (lib.kind !== 'music' && VIDEO_EXTENSIONS.has(ext)) {
@@ -169,7 +183,8 @@ export class Scanner {
     }
 
     this.attachSubtitles(dirs, gen)
-    this.removeGone(lib, gen, okFolders, folders.map((f) => f.path))
+    if (unread.length) log.warn('Some folders could not be read; their files are kept as they were', { library: lib.name, folders: unread.slice(0, 10) })
+    this.removeGone(lib, gen, okFolders, folders.map((f) => f.path), unread)
     if (lib.kind === 'music') await this.deps.music?.finish?.(lib, gen, okFolders)
     else {
       progress.phase = 'metadata'
@@ -206,6 +221,13 @@ export class Scanner {
     }
 
     const probe = await this.deps.prober(file)
+    // Read again after the wait: the owner may have fixed or ignored this file meanwhile, and that wins.
+    const fresh = existing ? db.select().from(mediaFiles).where(eq(mediaFiles.id, existing.id)).get() : undefined
+    if (existing && !fresh) return null
+    if (fresh && fresh.manual && !existing!.manual) {
+      db.update(mediaFiles).set({ size: st.size, mtimeMs: Math.floor(st.mtimeMs), probe: probe ? JSON.stringify(probe) : null, seenAt: gen }).where(eq(mediaFiles.id, fresh.id)).run()
+      return fresh.id
+    }
     const match = this.matchVideo(lib, folderRoot, file)
     const values = {
       libraryId: lib.id,
@@ -223,7 +245,7 @@ export class Scanner {
     }
     if (existing) {
       // A changed file is matched again from its name; an earlier hand-made fix no longer applies.
-      const status = existing.status === 'ignored' ? ('ignored' as const) : values.status
+      const status = (fresh ?? existing).status === 'ignored' ? ('ignored' as const) : values.status
       db.update(mediaFiles).set({ ...values, status }).where(eq(mediaFiles.id, existing.id)).run()
       return existing.id
     }
@@ -290,7 +312,7 @@ export class Scanner {
    * Removes rows for files that are gone, but only under folders that were read
    * completely: an unplugged drive must not empty the library.
    */
-  private removeGone(lib: LibraryRow, gen: number, okFolders: string[], allFolders: string[]): void {
+  private removeGone(lib: LibraryRow, gen: number, okFolders: string[], allFolders: string[], unread: string[] = []): void {
     const { db } = this.deps
     const rows = db
       .select({ id: mediaFiles.id, path: mediaFiles.path, seenAt: mediaFiles.seenAt })
@@ -298,13 +320,25 @@ export class Scanner {
       .where(eq(mediaFiles.libraryId, lib.id))
       .all()
     const under = (p: string, roots: string[]) => roots.some((r) => p.startsWith(r.endsWith(path.sep) ? r : r + path.sep))
-    const gone = rows.filter((r) => (r.seenAt < gen && under(r.path, okFolders)) || !under(r.path, allFolders)).map((r) => r.id)
+    /** Read completely in this scan: under a folder that opened, and not under a sub-folder that failed to. */
+    const read = (p: string) => under(p, okFolders) && !under(p, unread)
+    const gone = rows.filter((r) => (r.seenAt < gen && read(r.path)) || !under(r.path, allFolders)).map((r) => r.id)
     for (let i = 0; i < gone.length; i += 500) {
       db.delete(mediaFiles).where(inArray(mediaFiles.id, gone.slice(i, i + 500))).run()
     }
-    // Subtitles that disappeared next to a video that is still there.
+    // Subtitles that disappeared next to a video that is still there; only where the folder was
+    // read, so the subtitles of an unplugged drive keep their links.
     const fileIds = db.select({ id: mediaFiles.id }).from(mediaFiles).where(eq(mediaFiles.libraryId, lib.id))
-    db.delete(subtitles).where(and(inArray(subtitles.mediaFileId, fileIds), lt(subtitles.seenAt, gen))).run()
+    const staleSubs = db
+      .select({ id: subtitles.id, path: subtitles.path })
+      .from(subtitles)
+      .where(and(inArray(subtitles.mediaFileId, fileIds), lt(subtitles.seenAt, gen)))
+      .all()
+      .filter((s) => read(s.path))
+      .map((s) => s.id)
+    for (let i = 0; i < staleSubs.length; i += 500) {
+      db.delete(subtitles).where(inArray(subtitles.id, staleSubs.slice(i, i + 500))).run()
+    }
     // Titles with no files left.
     db.delete(titles)
       .where(and(eq(titles.libraryId, lib.id), notExists(db.select({ x: sql`1` }).from(mediaFiles).where(eq(mediaFiles.titleId, titles.id)))))
@@ -329,12 +363,25 @@ export class Scanner {
     for (const t of due) {
       if (signal.aborted) return
       let detail: MetaDetail | null = null
-      if (t.imdbId) {
-        detail = await this.deps.metadata.get(t.type, t.imdbId)
-      } else if (!t.manual) {
-        const candidates = await this.deps.metadata.search(t.type, t.name)
-        const pick = pickCandidate(candidates, normalizeTitle(t.name), t.year, normalizeTitle)
-        if (pick) detail = await this.deps.metadata.get(t.type, pick.imdbId)
+      try {
+        if (t.imdbId) {
+          detail = await this.deps.metadata.get(t.type, t.imdbId)
+        } else if (!t.manual) {
+          const candidates = await this.deps.metadata.search(t.type, t.name)
+          const pick = pickCandidate(candidates, normalizeTitle(t.name), t.year, normalizeTitle)
+          if (pick) detail = await this.deps.metadata.get(t.type, pick.imdbId)
+        }
+      } catch (err) {
+        if (!(err instanceof MetadataUnavailable)) throw err
+        // The catalogue is down: nothing is recorded, so these titles are looked up on the next scan.
+        this.deps.log.warn('Catalogue unavailable; details will be fetched on the next scan', { library: lib.name, left: due.length - progress.done })
+        return
+      }
+      // The owner may have fixed or merged this title while the lookup ran: their change wins.
+      const now = db.select({ imdbId: titles.imdbId, manual: titles.manual }).from(titles).where(eq(titles.id, t.id)).get()
+      if (!now || now.imdbId !== t.imdbId || now.manual !== t.manual) {
+        progress.done += 1
+        continue
       }
       if (detail) this.applyDetail(t.id, detail, t.manual)
       db.update(titles).set({ metaCheckedAt: this.deps.now() }).where(eq(titles.id, t.id)).run()
@@ -408,7 +455,8 @@ export class Scanner {
   refreshStatuses(libraryId: number): void {
     const { db } = this.deps
     const withImdb = db.select({ id: titles.id }).from(titles).where(isNotNull(titles.imdbId))
-    const withoutImdb = db.select({ id: titles.id }).from(titles).where(isNull(titles.imdbId))
+    // Only titles actually looked up: one the catalogue couldn't be asked about isn't "no match" yet.
+    const withoutImdb = db.select({ id: titles.id }).from(titles).where(and(isNull(titles.imdbId), isNotNull(titles.metaCheckedAt)))
     db.update(mediaFiles)
       .set({ status: 'matched', problem: null })
       .where(and(eq(mediaFiles.libraryId, libraryId), ne(mediaFiles.status, 'ignored'), eq(mediaFiles.problem, NO_MATCH), inArray(mediaFiles.titleId, withImdb)))
