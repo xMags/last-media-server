@@ -11,6 +11,7 @@ import { episodes, libraries, mediaFiles, subtitles, titles } from '../db/schema
 import { type ProbeInfo, qualityLabel } from '../library/probe.js'
 import { catalogExtraProblem } from '../links/service.js'
 import { linkToken } from '../media/signing.js'
+import { stillSourceFor } from '../media/stills.js'
 import { VERSION } from '../version.js'
 import { formatBytes, likePattern, linkName, publicOrigin, serverId } from './common.js'
 
@@ -236,7 +237,7 @@ export function addonRoutes(deps: AppDeps) {
     const art = artFor(c, t)
     const meta: Record<string, unknown> = {
       ...metaPreview(t, art),
-      background: t.background ? art('background.jpg') : undefined,
+      background: art(t.background ? 'background.jpg' : 'frame-wide.jpg'),
       description: t.overview ?? undefined,
     }
     if (t.type === 'movie') {
@@ -380,6 +381,16 @@ export function addonRoutes(deps: AppDeps) {
     if (!t) return c.json({ err: 'Not found.' }, 404)
     const file = c.req.param('file')
     let source: string | null = null
+    if (file === 'frame.jpg' || file === 'frame-wide.jpg') {
+      // A picture from the title's own video, for titles without catalogue art.
+      const src = stillSourceFor(db, t.id)
+      const img = src ? await deps.stills.get(src, file === 'frame.jpg' ? 'poster' : 'wide') : null
+      if (!img) return c.json({ err: 'Not found.' }, 404)
+      // Shorter than catalogue art: the file behind it can change under the same address.
+      const headers = { 'content-type': 'image/jpeg', 'content-length': String(img.size), 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' }
+      if (c.req.method === 'HEAD') return c.body(null, 200, headers)
+      return c.body(new Uint8Array(fs.readFileSync(img.file)), 200, headers)
+    }
     if (file === 'poster.jpg') source = t.poster
     else if (file === 'background.jpg') source = t.background
     else {
@@ -405,7 +416,7 @@ function metaPreview(t: TitleRow, art: (file: string) => string) {
     id: t.imdbId ?? `lms:${t.publicId}`,
     type: stremioType(t.type),
     name: t.name,
-    poster: t.poster ? art('poster.jpg') : undefined,
+    poster: art(t.poster ? 'poster.jpg' : 'frame.jpg'),
     posterShape: 'poster' as const,
     releaseInfo: t.releaseInfo ?? (t.year ? String(t.year) : undefined),
     genres: t.genres ? (JSON.parse(t.genres) as string[]) : undefined,

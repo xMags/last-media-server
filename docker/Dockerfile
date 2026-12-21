@@ -23,10 +23,11 @@ ENV NODE_ENV=production \
     LMS_MEDIA_ROOT=/media \
     LMS_PORT=4810
 WORKDIR /app
-# ffprobe reads resolution, codecs and audio tracks; nothing is transcoded.
-# One static binary (FFmpeg 7.1.1), pinned by digest, instead of Debian's
-# ffmpeg package and the ~700 MB of codec libraries it brings.
-COPY --from=mwader/static-ffmpeg:7.1.1@sha256:11a44711684c0b9f754c047dcd64235b8b52deab251bd0e0a86f22faa160749c /ffprobe /usr/local/bin/ffprobe
+# ffprobe reads resolution, codecs and audio tracks; ffmpeg takes one frame
+# for titles without catalogue artwork. Nothing is transcoded. Static binaries
+# (FFmpeg 7.1.1), pinned by digest, instead of Debian's ffmpeg package and the
+# ~700 MB of codec libraries it brings.
+COPY --from=mwader/static-ffmpeg:7.1.1@sha256:11a44711684c0b9f754c047dcd64235b8b52deab251bd0e0a86f22faa160749c /ffprobe /ffmpeg /usr/local/bin/
 # cloudflared runs the built-in Cloudflare Tunnel when the owner turns it on in
 # the console (Outside access). Official image, 2026.12.2, pinned by digest.
 COPY --from=cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4 /usr/local/bin/cloudflared /usr/local/bin/cloudflared

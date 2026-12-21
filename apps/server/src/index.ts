@@ -19,6 +19,7 @@ import { LinkedServices } from './links/service.js'
 import { OutsideAccess } from './outside/service.js'
 import { TunnelRunner } from './outside/tunnel.js'
 import { ArtworkCache } from './metadata/artwork.js'
+import { createFfmpegStillMaker, VideoStills } from './media/stills.js'
 import { createCinemeta } from './metadata/cinemeta.js'
 import { createLogger } from './log.js'
 import { SignInService } from './oidc/service.js'
@@ -37,7 +38,8 @@ function main(): void {
   const passwordSignIn = new PasswordSignIn(database.db)
   const metadata = createCinemeta(log)
   const artwork = new ArtworkCache(path.join(env.configDir, 'artwork'), log)
-  const scanner = new Scanner({ db: database.db, log, prober: createFfprobe(), metadata, now, artwork, music: new MusicScanner(database.db, log, now) })
+  const stills = new VideoStills(path.join(env.configDir, 'stills'), log, createFfmpegStillMaker(log))
+  const scanner = new Scanner({ db: database.db, log, prober: createFfprobe(), metadata, now, artwork, stills, music: new MusicScanner(database.db, log, now) })
   const deps: AppDeps = {
     db: database.db,
     env,
@@ -48,6 +50,7 @@ function main(): void {
     scanner,
     metadata,
     artwork,
+    stills,
     links: new LinkedServices({ db: database.db, secret, log, now }),
     passwordSignIn,
     oidc: new SignInService({ db: database.db, secret, configDir: env.configDir, log, signIn: passwordSignIn }),

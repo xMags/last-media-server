@@ -6,6 +6,7 @@ import type { Db } from '../db/client.js'
 import { episodes, libraries, libraryFolders, mediaFiles, subtitles, titles } from '../db/schema.js'
 import type { Logger } from '../log.js'
 import type { ArtworkCache } from '../metadata/artwork.js'
+import { stillSources, type VideoStills } from '../media/stills.js'
 import { pickCandidate } from '../metadata/cinemeta.js'
 import type { MetaDetail, MetadataProvider } from '../metadata/provider.js'
 import {
@@ -52,6 +53,8 @@ export interface ScannerDeps {
   music?: KindScanner
   /** Saves posters and backgrounds locally after lookups. */
   artwork?: ArtworkCache
+  /** Pictures from the video itself for titles without catalogue artwork. */
+  stills?: VideoStills
 }
 
 interface DirEntry {
@@ -174,6 +177,7 @@ export class Scanner {
       await this.fetchMetadata(lib, signal)
       this.refreshStatuses(lib.id)
       this.refreshArtwork(lib.id)
+      this.refreshStills(lib.id)
     }
 
     db.update(libraries)
@@ -382,6 +386,19 @@ export class Scanner {
       const removed = cache.prune(inUse)
       if (removed) this.deps.log.info('Removed unused artwork', { files: removed })
     }).catch((err: unknown) => this.deps.log.debug('Artwork cleanup skipped', { error: (err as Error).message }))
+  }
+
+  /**
+   * Starts making pictures for this library's titles without a catalogue
+   * poster, then removes pictures nothing uses. Runs in the background.
+   */
+  refreshStills(libraryId: number): void {
+    const stills = this.deps.stills
+    if (!stills) return
+    void stills.warm(stillSources(this.deps.db, libraryId)).then(() => {
+      const removed = stills.prune(stillSources(this.deps.db))
+      if (removed) this.deps.log.info('Removed unused video stills', { files: removed })
+    }).catch((err: unknown) => this.deps.log.debug('Video stills skipped', { error: (err as Error).message }))
   }
 
   /** Files of titles without a match need attention; files whose title got one no longer do. */

@@ -17,6 +17,7 @@ import type { FetchLike } from '../src/links/http.js'
 import { LinkedServices } from '../src/links/service.js'
 import { silentLogger } from '../src/log.js'
 import { ArtworkCache } from '../src/metadata/artwork.js'
+import { type StillMaker, VideoStills } from '../src/media/stills.js'
 import { SignInService } from '../src/oidc/service.js'
 import { OutsideAccess } from '../src/outside/service.js'
 import { TunnelRunner } from '../src/outside/tunnel.js'
@@ -35,7 +36,7 @@ export const SETUP_CODE = 'ABCD2345'
 /** Test responses: JSON bodies are loosely typed, the assertions check their shape. */
 export type TestResponse = Omit<Response, 'json'> & { json(): Promise<any> }
 
-export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike; outsideFetch?: typeof fetch; tunnelSpawn?: TunnelSpawn } = {}) {
+export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike; outsideFetch?: typeof fetch; tunnelSpawn?: TunnelSpawn; stillMaker?: StillMaker } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lms-test-'))
   const mediaRoot = path.join(dir, 'media')
   fs.mkdirSync(mediaRoot)
@@ -43,7 +44,8 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
   const now = opts.now ?? (() => new Date())
   const metadata = opts.metadata ?? noMetadata
   const artwork = new ArtworkCache(path.join(dir, 'artwork'), silentLogger, opts.fetch ?? (async () => new Response(null, { status: 404 })))
-  const scanner = new Scanner({ db: database.db, log: silentLogger, prober: opts.prober ?? (async () => null), metadata, now, artwork, music: new MusicScanner(database.db, silentLogger, now, opts.tagReader) })
+  const stills = new VideoStills(path.join(dir, 'stills'), silentLogger, opts.stillMaker ?? (async () => false))
+  const scanner = new Scanner({ db: database.db, log: silentLogger, prober: opts.prober ?? (async () => null), metadata, now, artwork, stills, music: new MusicScanner(database.db, silentLogger, now, opts.tagReader) })
   cleanups.push(() => {
     database.close()
     fs.rmSync(dir, { recursive: true, force: true })
@@ -61,6 +63,7 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
     scanner,
     metadata,
     artwork,
+    stills,
     links: new LinkedServices({ db: database.db, secret, log: silentLogger, now, fetch: opts.fetch }),
     passwordSignIn,
     oidc: new SignInService({ db: database.db, secret, configDir: dir, log: silentLogger, signIn: passwordSignIn }),

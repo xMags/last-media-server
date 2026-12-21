@@ -10,6 +10,7 @@ import type { Scanner } from './library/scanner.js'
 import type { LinkedServices } from './links/service.js'
 import type { Logger } from './log.js'
 import type { ArtworkCache } from './metadata/artwork.js'
+import type { VideoStills } from './media/stills.js'
 import type { MetadataProvider } from './metadata/provider.js'
 import type { PasswordSignIn } from './auth/passwordSignIn.js'
 import type { SignInService } from './oidc/service.js'
@@ -27,6 +28,8 @@ export interface AppDeps {
   metadata: MetadataProvider
   /** Local copies of catalogue artwork in the config folder. */
   artwork: ArtworkCache
+  /** Pictures from the video itself for titles without catalogue artwork. */
+  stills: VideoStills
   /** Other servers the owner linked; their results are merged into ours. */
   links: LinkedServices
   /** Name and password checks with their guessing limits, shared by the console and the sign-in page. */
