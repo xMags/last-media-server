@@ -85,7 +85,7 @@ async function setup() {
 describe('Halo account API', () => {
   it('tells Halo to sign in with this server, on the address it used', async () => {
     const { db, call } = await setup()
-    expect(await (await call('/auth/config')).json()).toEqual({ mode: 'oidc', issuer: 'http://lms.test/oidc', clientId: 'halo', scopes: ['openid', 'profile', 'offline_access'] })
+    expect(await (await call('/auth/config')).json()).toEqual({ mode: 'oidc', issuer: 'http://lms.test/oidc', clientId: 'halo', scopes: ['openid', 'profile', 'offline_access'], deviceSignIn: true })
     // Forwarded headers count only when the owner says a proxy sits in front.
     const forwarded = { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'media.example.com' }
     expect((await (await call('/auth/config', { headers: forwarded })).json()).issuer).toBe('http://lms.test/oidc')

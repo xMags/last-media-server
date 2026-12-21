@@ -5,14 +5,15 @@ import type { TLSSocket } from 'node:tls'
 import path from 'node:path'
 import { eq } from 'drizzle-orm'
 import Provider, { type Configuration, type InteractionResults, type JWK, type KoaContextWithOIDC } from 'oidc-provider'
-import type { PasswordSignIn } from '../auth/passwordSignIn.js'
+import { limitKey, type PasswordSignIn } from '../auth/passwordSignIn.js'
+import { FixedWindowLimiter } from '../auth/rateLimit.js'
 import { getSetting, trustsProxy } from '../config/settings.js'
 import type { Db } from '../db/client.js'
 import { users } from '../db/schema.js'
 import { clientAddress, isPrivateAddress } from '../http/clientAddress.js'
 import type { Logger } from '../log.js'
 import { OidcStore } from './adapter.js'
-import { PAGE_HEADERS, confirmPage, messagePage, signInPage, signOutPage } from './pages.js'
+import { PAGE_HEADERS, confirmPage, deviceCodePage, deviceConfirmPage, messagePage, signInPage, signOutPage } from './pages.js'
 
 /**
  * The server's own sign-in service, so one account (name and password on this
@@ -30,6 +31,10 @@ export const OIDC_PATH = '/oidc'
 export const HALO_CLIENT_ID = 'halo'
 /** The loopback address the Halo desktop app listens on for the answer. */
 export const HALO_REDIRECT_URI = 'http://127.0.0.1:17871/callback'
+/** Where the Halo phone and tablet apps take the answer: their own link scheme. */
+export const HALO_APP_REDIRECT_URI = 'halo://oauth/callback'
+/** Where the phone and tablet apps come back to after signing out in the browser. */
+export const HALO_APP_SIGNED_OUT_URI = 'halo://oauth/logout'
 /** Scopes Halo asks for. */
 export const HALO_SCOPES = ['openid', 'profile', 'offline_access']
 
@@ -40,6 +45,9 @@ const MAX_FORM_BYTES = 8 * 1024
 const HOST = /^[A-Za-z0-9.-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/
 
 const DAY = 24 * 60 * 60
+/** A TV asks for a code when its sign-in screen opens and when one runs out; this many per address is plenty. */
+const DEVICE_CODES_PER_WINDOW = 20
+const DEVICE_CODE_WINDOW_MS = 10 * 60 * 1000
 
 interface Deps {
   db: Db
@@ -89,11 +97,32 @@ async function readForm(req: IncomingMessage): Promise<URLSearchParams | null> {
   return new URLSearchParams(Buffer.concat(chunks).toString('utf8'))
 }
 
+/** What the TV code page says after a code was refused. */
+function deviceCodeError(err: Error | undefined): string | undefined {
+  switch (err?.name) {
+    case undefined:
+      return undefined
+    case 'NoCodeError':
+    case 'NotFoundError':
+      return "That code isn't right. Check the code on your TV."
+    case 'ExpiredError':
+      return 'That code has run out. Get a new one on your TV.'
+    case 'AlreadyUsedError':
+      return 'That code was already used. Get a new one on your TV.'
+    case 'AbortedError':
+      return 'Signing in the TV was cancelled.'
+    default:
+      return 'That code could not be checked. Try again.'
+  }
+}
+
 export class SignInService {
   readonly store: OidcStore
   private readonly instances = new Map<string, { provider: Provider; handle: (req: IncomingMessage, res: ServerResponse) => Promise<unknown> }>()
   private readonly signingKey: JWK
   private readonly cookieKey: string
+  /** Each new TV code is a stored row; this keeps one address from making them without end. */
+  private readonly deviceCodes = new FixedWindowLimiter(DEVICE_CODES_PER_WINDOW, DEVICE_CODE_WINDOW_MS)
 
   constructor(private readonly deps: Deps) {
     this.store = new OidcStore(deps.db)
@@ -163,6 +192,16 @@ export class SignInService {
     instance.provider.proxy = behindProxy
     if (!viaProxy) for (const h of ['x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for', 'x-forwarded-port', 'forwarded']) delete req.headers[h]
     const url = new URL(req.url ?? '/', 'http://x')
+    if (url.pathname === `${OIDC_PATH}/device/auth` && req.method === 'POST') {
+      const key = limitKey(clientAddress(req.socket.remoteAddress ?? 'unknown', req.headers['x-forwarded-for'] as string | undefined, behindProxy))
+      const wait = this.deviceCodes.retryAfter(key)
+      if (wait > 0) {
+        res.writeHead(429, { 'content-type': 'application/json', 'retry-after': String(wait), 'cache-control': 'no-store' })
+        res.end(JSON.stringify({ error: 'slow_down', error_description: 'Too many sign-in codes from this network. Try again in a few minutes.' }))
+        return
+      }
+      this.deviceCodes.hit(key)
+    }
     const interaction = /^\/oidc\/interaction\/([A-Za-z0-9_-]{1,64})(\/login|\/confirm|\/abort)?$/.exec(url.pathname)
     try {
       if (interaction) {
@@ -300,9 +339,10 @@ export class SignInService {
           client_name: 'Halo',
           application_type: 'native',
           token_endpoint_auth_method: 'none',
-          grant_types: ['authorization_code', 'refresh_token'],
+          grant_types: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:device_code'],
           response_types: ['code'],
-          redirect_uris: [HALO_REDIRECT_URI],
+          redirect_uris: [HALO_REDIRECT_URI, HALO_APP_REDIRECT_URI],
+          post_logout_redirect_uris: [HALO_APP_SIGNED_OUT_URI],
         },
       ],
       jwks: { keys: [this.signingKey] },
@@ -329,10 +369,19 @@ export class SignInService {
         RefreshToken: 30 * DAY,
         Grant: 365 * DAY,
         Session: 30 * DAY,
+        DeviceCode: 10 * 60,
       },
       features: {
         devInteractions: { enabled: false },
         revocation: { enabled: true },
+        // A TV signs in with a code typed (or scanned) on a phone, then the usual sign-in pages.
+        deviceFlow: {
+          enabled: true,
+          userCodeInputSource: (ctx, form, _out, err) => page(ctx, err ? 400 : 200, deviceCodePage(serverName(), form, deviceCodeError(err))),
+          userCodeConfirmSource: (ctx, form, client, _deviceInfo, userCode) =>
+            page(ctx, 200, deviceConfirmPage({ serverName: serverName(), appName: client.clientId === HALO_CLIENT_ID ? 'Halo' : 'An app', userCode, form })),
+          successSource: (ctx) => page(ctx, 200, messagePage(serverName(), "You're signed in", 'Go back to your TV. Halo opens there in a moment.')),
+        },
         rpInitiatedLogout: {
           enabled: true,
           logoutSource: (ctx, form) => page(ctx, 200, signOutPage(serverName(), form)),

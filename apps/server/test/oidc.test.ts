@@ -1,6 +1,6 @@
 import * as client from 'openid-client'
 import { describe, expect, it } from 'vitest'
-import { HALO_REDIRECT_URI } from '../src/oidc/service.js'
+import { HALO_APP_REDIRECT_URI, HALO_APP_SIGNED_OUT_URI, HALO_REDIRECT_URI } from '../src/oidc/service.js'
 import { makeServer, sessionCookie } from './helpers.js'
 
 /** A browser: keeps cookies per server and follows nothing by itself. */
@@ -32,7 +32,7 @@ async function setup() {
   const owner = await s.claim('Dev', 'correct horse')
   const origin = await s.listen()
   const config = (await (await fetch(`${origin}/halo/auth/config`)).json()) as { issuer: string; scopes: string[] }
-  expect(config).toEqual({ mode: 'oidc', issuer: `${origin}/oidc`, clientId: 'halo', scopes: ['openid', 'profile', 'offline_access'] })
+  expect(config).toEqual({ mode: 'oidc', issuer: `${origin}/oidc`, clientId: 'halo', scopes: ['openid', 'profile', 'offline_access'], deviceSignIn: true })
   // What Halo does: discovery from the issuer, then a public client with PKCE.
   const halo = await client.discovery(new URL(config.issuer), 'halo', undefined, client.None(), { execute: [client.allowInsecureRequests] })
   return { s, owner, origin, halo, scopes: config.scopes.join(' ') as string }
@@ -57,12 +57,12 @@ async function start(ctx: Awaited<ReturnType<typeof setup>>, b: Browser, extra: 
 const absolute = (origin: string, location: string | null) => new URL(location ?? '', origin).href
 
 /** Follows the server's redirects until it sends the browser back to Halo; returns that address. */
-async function followToHalo(origin: string, b: Browser, res: Response): Promise<URL> {
+async function followToHalo(origin: string, b: Browser, res: Response, to = HALO_REDIRECT_URI): Promise<URL> {
   let current = res
   for (let i = 0; i < 6; i++) {
     const location = current.headers.get('location')
     expect(current.status, await current.clone().text()).toBeGreaterThanOrEqual(300)
-    if (location?.startsWith(HALO_REDIRECT_URI)) return new URL(location)
+    if (location?.startsWith(to)) return new URL(location)
     current = await b.go(absolute(origin, location))
   }
   throw new Error('never reached Halo')
@@ -248,5 +248,118 @@ describe('member invites', () => {
     const cookie = sessionCookie(set)
     expect((await s.request('/api/auth/password', { cookie, body: { current: 'maya password', next: 'better password' } })).status).toBe(204)
     expect((await s.request('/api/auth/login', { body: { name: 'Maya', password: 'better password' } })).status).toBe(200)
+  })
+})
+
+/** Follows redirects in the browser until a page answers; returns it. */
+async function settle(origin: string, b: Browser, res: Response): Promise<Response> {
+  let current = res
+  for (let i = 0; i < 8 && current.status >= 300 && current.status < 400; i++) current = await b.go(absolute(origin, current.headers.get('location')))
+  return current
+}
+
+const field = (html: string, name: string) => new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? ''
+
+/** What a TV asks the token endpoint while it waits. */
+async function poll(ctx: Awaited<ReturnType<typeof setup>>, deviceCode: string) {
+  const res = await fetch(`${ctx.origin}/oidc/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: deviceCode, client_id: 'halo' }).toString(),
+  })
+  return { status: res.status, body: (await res.json()) as Record<string, string> }
+}
+
+/** Opens the QR code's address on a phone and gets as far as the "is this your TV's code" page. */
+async function openCode(ctx: Awaited<ReturnType<typeof setup>>, b: Browser, complete: string) {
+  // The address with the code in it answers with a form that sends the code on by itself.
+  const auto = await b.go(complete)
+  expect(auto.status).toBe(200)
+  const html = await auto.text()
+  const confirm = await b.go(`${ctx.origin}/oidc/device`, { form: { xsrf: field(html, 'xsrf'), user_code: field(html, 'user_code') } })
+  expect(confirm.status).toBe(200)
+  expect(confirm.headers.get('content-security-policy')).toContain("default-src 'none'")
+  return confirm.text()
+}
+
+describe('signing in on phones and TVs', () => {
+  it("takes the phone app's own return address, and its sign-out return", async () => {
+    const ctx = await setup()
+    const b = browser()
+    const { res, verifier, state } = await start(ctx, b, { redirect_uri: HALO_APP_REDIRECT_URI })
+    const page = absolute(ctx.origin, res.headers.get('location'))
+    await b.go(page)
+    const back = await followToHalo(ctx.origin, b, await b.go(`${page}/login`, { form: { name: 'Dev', password: 'correct horse' } }), HALO_APP_REDIRECT_URI)
+    const tokens = await client.authorizationCodeGrant(ctx.halo, back, { pkceCodeVerifier: verifier, expectedState: state })
+    expect(tokens.refresh_token).toBeTruthy()
+    expect((await me(ctx.origin, tokens.access_token)).status).toBe(200)
+
+    const ask = await b.go(`${ctx.origin}/oidc/session/end?id_token_hint=${tokens.id_token}&post_logout_redirect_uri=${encodeURIComponent(HALO_APP_SIGNED_OUT_URI)}`)
+    expect(ask.status).toBe(200)
+    const html = await ask.text()
+    const action = /<form[^>]*action="([^"]+)"/.exec(html)?.[1] ?? ''
+    const done = await b.go(absolute(ctx.origin, action.replace(/&amp;/g, '&')), { form: { xsrf: field(html, 'xsrf'), logout: 'yes' } })
+    let location = done.headers.get('location') ?? ''
+    for (let i = 0; i < 4 && !location.startsWith('halo:'); i++) location = (await b.go(absolute(ctx.origin, location))).headers.get('location') ?? ''
+    expect(location.startsWith(HALO_APP_SIGNED_OUT_URI)).toBe(true)
+  })
+
+  it('signs a TV in with a code approved on a phone', async () => {
+    const ctx = await setup()
+    const started = await client.initiateDeviceAuthorization(ctx.halo, { scope: ctx.scopes })
+    expect(started.user_code).toMatch(/^[A-Z]{4}-[A-Z]{4}$/)
+    expect(started.verification_uri).toBe(`${ctx.origin}/oidc/device`)
+    expect((await poll(ctx, started.device_code)).body.error).toBe('authorization_pending')
+
+    const b = browser()
+    const confirm = await openCode(ctx, b, started.verification_uri_complete!)
+    expect(confirm).toContain('Sign in Halo on your TV?')
+    expect(confirm).toContain(started.user_code)
+    const login = await settle(ctx.origin, b, await b.go(`${ctx.origin}/oidc/device`, { form: { xsrf: field(confirm, 'xsrf'), user_code: field(confirm, 'user_code'), confirm: 'yes' } }))
+    const form = await login.text()
+    const action = /action="([^"]+\/login)"/.exec(form)?.[1] ?? ''
+    expect(action).toMatch(/^\/oidc\/interaction\/[\w-]+\/login$/)
+    const done = await settle(ctx.origin, b, await b.go(absolute(ctx.origin, action), { form: { name: 'Dev', password: 'correct horse' } }))
+    expect(done.status).toBe(200)
+    expect(await done.text()).toContain('Go back to your TV')
+
+    const approved = await poll(ctx, started.device_code)
+    expect(approved.status, JSON.stringify(approved.body)).toBe(200)
+    expect(approved.body.refresh_token).toBeTruthy()
+    expect((await me(ctx.origin, approved.body.access_token!)).status).toBe(200)
+    // The TV keeps itself signed in like any other device.
+    const renewed = await client.refreshTokenGrant(ctx.halo, approved.body.refresh_token!)
+    expect((await me(ctx.origin, renewed.access_token)).status).toBe(200)
+    // A code is good for one sign-in only.
+    expect((await poll(ctx, started.device_code)).body.error).toBe('invalid_grant')
+  })
+
+  it('tells the TV when the phone cancels, and refuses a wrong code', async () => {
+    const ctx = await setup()
+    const started = await client.initiateDeviceAuthorization(ctx.halo, { scope: ctx.scopes })
+    const b = browser()
+    const confirm = await openCode(ctx, b, started.verification_uri_complete!)
+    const cancelled = await b.go(`${ctx.origin}/oidc/device`, { form: { xsrf: field(confirm, 'xsrf'), user_code: field(confirm, 'user_code'), confirm: 'yes', abort: 'yes' } })
+    expect(await cancelled.text()).toContain('Signing in the TV was cancelled.')
+    expect((await poll(ctx, started.device_code)).body.error).toBe('access_denied')
+
+    const typed = await b.go(`${ctx.origin}/oidc/device`)
+    const page = await typed.text()
+    expect(page).toContain('Enter the code shown on your TV.')
+    const wrong = await b.go(`${ctx.origin}/oidc/device`, { form: { xsrf: field(page, 'xsrf'), user_code: 'BCDF-GHJK' } })
+    expect(wrong.status).toBe(400)
+    expect(await wrong.text()).toContain('That code isn&#39;t right.')
+  })
+
+  it('limits how many TV codes one network can ask for', async () => {
+    const ctx = await setup()
+    for (let i = 0; i < 20; i++) await client.initiateDeviceAuthorization(ctx.halo, { scope: ctx.scopes })
+    const res = await fetch(`${ctx.origin}/oidc/device/auth`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: 'halo', scope: ctx.scopes }).toString(),
+    })
+    expect(res.status).toBe(429)
+    expect(res.headers.get('retry-after')).toBeTruthy()
   })
 })

@@ -236,10 +236,11 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
   app.get('/health', (c) => c.json({ ok: true }))
 
   // How this server signs people in: its own sign-in service, on the address Halo used to get here.
+  // `deviceSignIn` tells a TV it can sign in with a code approved on a phone (the service's device flow).
   app.get('/auth/config', (c) => {
     const origin = requestOrigin(c.req.header(), new URL(c.req.url).protocol === 'https:', forwardedTrusted(c, deps))
     if (!origin) return c.json({ error: 'bad request' }, 400)
-    return c.json({ mode: 'oidc', issuer: SignInService.issuerFor(origin), clientId: HALO_CLIENT_ID, scopes: HALO_SCOPES })
+    return c.json({ mode: 'oidc', issuer: SignInService.issuerFor(origin), clientId: HALO_CLIENT_ID, scopes: HALO_SCOPES, deviceSignIn: true })
   })
 
   const authed = new Hono<{ Variables: HaloAuthVariables }>()

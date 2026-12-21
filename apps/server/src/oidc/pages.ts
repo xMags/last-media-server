@@ -41,6 +41,8 @@ input:focus { outline:2px solid var(--accent); outline-offset:1px; }
 .row { display:flex; gap:8px; }
 .row .btn { flex:1; }
 .error { padding:10px 14px; border-radius:8px; border:1px solid var(--danger-stroke); background:var(--danger-tint); color:var(--danger-ink); }
+.code-input input { width:100%; height:44px; text-align:center; text-transform:uppercase; letter-spacing:.12em; font:600 18px ui-monospace, "JetBrains Mono", monospace; }
+.code { display:block; padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--control); color:var(--text-1); text-align:center; letter-spacing:.12em; font:600 24px ui-monospace, "JetBrains Mono", monospace; }
 `
 
 function page(title: string, serverName: string, body: string): string {
@@ -102,6 +104,42 @@ ${form}
 <div class="row">
 <button type="submit" class="btn" form="op.logoutForm">Stay signed in</button>
 <button type="submit" class="btn primary" form="op.logoutForm" name="logout" value="yes" autofocus>Sign out</button>
+</div>`,
+  )
+}
+
+/**
+ * Where a TV's code is typed. `form` is the library's own code form (it
+ * carries its anti-forgery field and the code box); the button submits it.
+ */
+export function deviceCodePage(serverName: string, form: string, error?: string): string {
+  return page(
+    'Sign in a TV',
+    serverName,
+    `<h1>Sign in a TV</h1>
+<p>Enter the code shown on your TV.</p>
+${error ? `<div class="error" role="alert">${escapeHtml(error)}</div>` : ''}
+<div class="code-input">${form}</div>
+<button type="submit" class="btn primary" form="op.deviceInputForm">Continue</button>`,
+  )
+}
+
+/**
+ * Asked before a TV's sign-in goes on, so a code someone else sent can't
+ * sign their device in to this account unnoticed. `form` is the library's
+ * confirmation form; both buttons submit it, Cancel with `abort`.
+ */
+export function deviceConfirmPage(opts: { serverName: string; appName: string; userCode: string; form: string }): string {
+  return page(
+    `Sign in ${opts.appName} on a TV`,
+    opts.serverName,
+    `<h1>Sign in ${escapeHtml(opts.appName)} on your TV?</h1>
+<p>Continue only if your TV shows this code. If you didn't start this, cancel.</p>
+<span class="code">${escapeHtml(opts.userCode)}</span>
+${opts.form}
+<div class="row">
+<button type="submit" class="btn" form="op.deviceConfirmForm" name="abort" value="yes">Cancel</button>
+<button type="submit" class="btn primary" form="op.deviceConfirmForm" autofocus>Continue</button>
 </div>`,
   )
 }
