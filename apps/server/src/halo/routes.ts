@@ -8,7 +8,7 @@ import { fetchJson } from '../links/http.js'
 import { addonRoutes, type OwnFilesOnly } from '../surfaces/addon.js'
 import { publicOrigin } from '../surfaces/common.js'
 import { haloAccessKey } from './accountKey.js'
-import { getSetting } from '../config/settings.js'
+import { trustsProxy } from '../config/settings.js'
 import { HALO_CLIENT_ID, HALO_SCOPES, SignInService, requestOrigin } from '../oidc/service.js'
 import { HaloAuth, type HaloAuthVariables, type HaloUser } from './auth.js'
 import { parseManifest } from './core/addon/manifest.js'
@@ -163,7 +163,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
    */
   const everyone = async (c: Context, user: HaloUser): Promise<{ global: Effective[]; ctx: ResolveContext }> => {
     const key = haloAccessKey(db, deps.secret, user.rowId, deps.now())
-    const filesBase = `${publicOrigin(c)}/addon/${key}`
+    const filesBase = `${publicOrigin(c, trustsProxy(deps.db))}/addon/${key}`
     const linked = deps.links.addons()
     const linkedBases = linked.map(({ link }) => link.url)
     const dispatch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -220,7 +220,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
 
   // How this server signs people in: its own sign-in service, on the address Halo used to get here.
   app.get('/auth/config', (c) => {
-    const origin = requestOrigin(c.req.header(), new URL(c.req.url).protocol === 'https:', getSetting(db, 'behindProxy'))
+    const origin = requestOrigin(c.req.header(), new URL(c.req.url).protocol === 'https:', trustsProxy(db))
     if (!origin) return c.json({ error: 'bad request' }, 400)
     return c.json({ mode: 'oidc', issuer: SignInService.issuerFor(origin), clientId: HALO_CLIENT_ID, scopes: HALO_SCOPES })
   })

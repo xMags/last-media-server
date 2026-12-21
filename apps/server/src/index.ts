@@ -16,11 +16,15 @@ import { Scanner } from './library/scanner.js'
 import { ScanScheduler } from './library/scheduler.js'
 import { addDefaultAddons } from './links/defaults.js'
 import { LinkedServices } from './links/service.js'
+import { OutsideAccess } from './outside/service.js'
+import { TunnelRunner } from './outside/tunnel.js'
 import { ArtworkCache } from './metadata/artwork.js'
 import { createCinemeta } from './metadata/cinemeta.js'
 import { createLogger } from './log.js'
 import { SignInService } from './oidc/service.js'
 import { VERSION } from './version.js'
+
+const CLOUDFLARED = '/usr/local/bin/cloudflared'
 
 function main(): void {
   const env = loadEnv()
@@ -47,6 +51,14 @@ function main(): void {
     links: new LinkedServices({ db: database.db, secret, log, now }),
     passwordSignIn,
     oidc: new SignInService({ db: database.db, secret, configDir: env.configDir, log, signIn: passwordSignIn }),
+    outside: new OutsideAccess({
+      db: database.db,
+      secret,
+      log,
+      port: env.port,
+      // The Docker image ships cloudflared here; anywhere else it's looked up on PATH.
+      tunnel: new TunnelRunner({ binary: fs.existsSync(CLOUDFLARED) ? CLOUDFLARED : 'cloudflared', log, now }),
+    }),
     onConfigChanged: () => scheduler.refresh(),
     // Docker copies the console next to the server; in a checkout it sits in apps/web.
     webDir: findWebDir([
@@ -76,6 +88,7 @@ function main(): void {
   }
 
   scheduler.start()
+  deps.outside.resume()
   const server = http.createServer(createRequestListener(deps))
   server.listen(env.port, env.host, () => {
     log.info('Listening', { version: VERSION, address: `${env.host}:${env.port}`, config: env.configDir })
@@ -87,6 +100,7 @@ function main(): void {
     stopping = true
     log.info('Shutting down', { signal })
     scheduler.stop()
+    void deps.outside.shutdown()
     server.close(() => {
       database.close()
       process.exit(0)

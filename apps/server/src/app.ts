@@ -7,6 +7,7 @@ import { attentionRoutes, metadataRoutes } from './admin/attention.js'
 import { authRoutes } from './admin/auth.js'
 import { browseRoutes, libraryRoutes } from './admin/libraries.js'
 import { overviewRoutes } from './admin/overview.js'
+import { outsideRoutes } from './admin/outside.js'
 import { settingsRoutes } from './admin/settings.js'
 import { mediaRoutes } from './media/routes.js'
 import { addonRoutes } from './surfaces/addon.js'
@@ -23,6 +24,7 @@ import { userRoutes } from './admin/users.js'
 import type { AppDeps, AppEnv } from './context.js'
 import { OIDC_PATH } from './oidc/service.js'
 import { ApiError, handleError } from './http/errors.js'
+import { CHECK_NONCE, CHECK_PATH, checkProof } from './outside/check.js'
 import { consoleHandler } from './http/static.js'
 import { VERSION } from './version.js'
 
@@ -33,6 +35,15 @@ export function createApp(deps: AppDeps) {
   app.use('*', secureHeaders({ referrerPolicy: 'no-referrer', crossOriginResourcePolicy: false }))
 
   app.get('/health', (c) => c.json({ ok: true, version: VERSION }))
+
+  // Answers the outside-access check: proves to this server that an address leads back to it.
+  app.get(`${CHECK_PATH}:nonce`, (c) => {
+    const nonce = c.req.param('nonce')
+    if (!CHECK_NONCE.test(nonce)) throw new ApiError(404, 'not_found', 'No such endpoint.')
+    c.header('cache-control', 'no-store')
+    c.header('x-lms-check', '1')
+    return c.json({ proof: checkProof(deps.secret, nonce) })
+  })
 
   const api = new Hono<AppEnv>()
   api.use('*', bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ code: 'too_large', message: 'The request is too large.' }, 413) }))
@@ -50,6 +61,7 @@ export function createApp(deps: AppDeps) {
   api.route('/overview', overviewRoutes(deps))
   api.route('/settings', settingsRoutes(deps))
   api.route('/links', linkRoutes(deps))
+  api.route('/outside', outsideRoutes(deps))
   api.notFound(() => {
     throw new ApiError(404, 'not_found', 'No such endpoint.')
   })
@@ -64,7 +76,7 @@ export function createApp(deps: AppDeps) {
   const serveConsole = deps.webDir ? consoleHandler(deps.webDir) : null
   app.on(['GET', 'HEAD'], '*', (c) => {
     const p = c.req.path
-    if (p === '/api' || /^\/(api|media|addon|v1|rest)\//.test(p) || /^\/(halo|oidc)(\/|$)/.test(p)) throw new ApiError(404, 'not_found', 'No such endpoint.')
+    if (p === '/api' || /^\/(api|media|addon|v1|rest)\//.test(p) || /^\/(halo|oidc|outside-check)(\/|$)/.test(p)) throw new ApiError(404, 'not_found', 'No such endpoint.')
     if (!serveConsole) return c.text('The admin console is not built. Run pnpm build.', 404)
     return serveConsole(c)
   })

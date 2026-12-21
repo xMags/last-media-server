@@ -121,11 +121,13 @@ describe('Halo add-on', () => {
     expect(streams[0].name).toContain('1080p')
   })
 
-  it('builds links from the address the app used', async () => {
-    const { s, key } = await withKey()
-    const res = await s.request(`/addon/${key}/stream/movie/tt1111111.json`, { headers: { host: 'media.example.com', 'x-forwarded-proto': 'https' } })
-    const { streams } = await res.json()
-    expect(streams[0].url).toMatch(/^https:\/\/media\.example\.com\/media\/f\//)
+  it('builds links from the address the app used, trusting proxy headers only behind a proxy', async () => {
+    const { s, key, cookie } = await withKey()
+    const ask = async () => (await (await s.request(`/addon/${key}/stream/movie/tt1111111.json`, { headers: { host: 'media.example.com', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.test' } })).json()).streams[0].url
+    expect(await ask()).toMatch(/^http:\/\/media\.example\.com\/media\/f\//)
+    await s.request('/api/outside/mode', { method: 'PUT', body: { mode: 'proxy' }, cookie })
+    // The owner's proxy sets these headers; now they count.
+    expect(await ask()).toMatch(/^https:\/\/evil\.test\/media\/f\//)
   })
 
   it('hides libraries a member may not see', async () => {

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { eq } from 'drizzle-orm'
 import Provider, { type Configuration, type InteractionResults, type JWK, type KoaContextWithOIDC } from 'oidc-provider'
 import type { PasswordSignIn } from '../auth/passwordSignIn.js'
-import { getSetting } from '../config/settings.js'
+import { getSetting, trustsProxy } from '../config/settings.js'
 import type { Db } from '../db/client.js'
 import { users } from '../db/schema.js'
 import { clientAddress } from '../http/clientAddress.js'
@@ -148,7 +148,7 @@ export class SignInService {
 
   /** Handles a request under /oidc. */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const behindProxy = getSetting(this.deps.db, 'behindProxy')
+    const behindProxy = trustsProxy(this.deps.db)
     const origin = requestOrigin(req.headers, Boolean((req.socket as TLSSocket).encrypted), behindProxy)
     if (!origin) {
       res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end('Bad request')

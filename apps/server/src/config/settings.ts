@@ -19,6 +19,8 @@ export const SETTINGS = {
   tmdbKey: { schema: z.string().trim().max(256), default: '' },
   /** Whether a reverse proxy or tunnel on the home network forwards requests here; see http/clientAddress.ts. */
   behindProxy: { schema: z.boolean(), default: false },
+  /** How the server is reached from outside: not at all, through the built-in Cloudflare Tunnel, or through the owner's own reverse proxy. */
+  outsideMode: { schema: z.enum(['off', 'tunnel', 'proxy']), default: 'off' },
 } as const
 
 export type SettingKey = keyof typeof SETTINGS
@@ -35,6 +37,15 @@ export function getSetting<K extends SettingKey>(db: Db, key: K): SettingValue<K
   } catch {
     return def.default as SettingValue<K>
   }
+}
+
+/**
+ * Whether forwarded headers (client address, original host and scheme) come
+ * from a proxy of the owner's: the built-in tunnel and the owner's own proxy
+ * both forward requests, and the older switch still counts.
+ */
+export function trustsProxy(db: Db): boolean {
+  return getSetting(db, 'outsideMode') !== 'off' || getSetting(db, 'behindProxy')
 }
 
 export function getAllSettings(db: Db): AllSettings {

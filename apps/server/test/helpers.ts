@@ -18,6 +18,8 @@ import { LinkedServices } from '../src/links/service.js'
 import { silentLogger } from '../src/log.js'
 import { ArtworkCache } from '../src/metadata/artwork.js'
 import { SignInService } from '../src/oidc/service.js'
+import { OutsideAccess } from '../src/outside/service.js'
+import { TunnelRunner } from '../src/outside/tunnel.js'
 import { type MetadataProvider, noMetadata } from '../src/metadata/provider.js'
 
 const cleanups: Array<() => void> = []
@@ -25,12 +27,15 @@ afterEach(() => {
   while (cleanups.length) cleanups.pop()?.()
 })
 
+/** Stands in for child_process.spawn in tunnel tests. */
+export type TunnelSpawn = NonNullable<ConstructorParameters<typeof TunnelRunner>[0]['spawn']>
+
 export const SETUP_CODE = 'ABCD2345'
 
 /** Test responses: JSON bodies are loosely typed, the assertions check their shape. */
 export type TestResponse = Omit<Response, 'json'> & { json(): Promise<any> }
 
-export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike } = {}) {
+export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike; outsideFetch?: typeof fetch; tunnelSpawn?: TunnelSpawn } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lms-test-'))
   const mediaRoot = path.join(dir, 'media')
   fs.mkdirSync(mediaRoot)
@@ -59,10 +64,19 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
     links: new LinkedServices({ db: database.db, secret, log: silentLogger, now, fetch: opts.fetch }),
     passwordSignIn,
     oidc: new SignInService({ db: database.db, secret, configDir: dir, log: silentLogger, signIn: passwordSignIn }),
+    outside: new OutsideAccess({
+      db: database.db,
+      secret,
+      log: silentLogger,
+      port: 4810,
+      tunnel: new TunnelRunner({ binary: 'cloudflared-test', log: silentLogger, now, spawn: opts.tunnelSpawn, pollMs: 30, backoffMs: 40 }),
+      fetch: opts.outsideFetch,
+    }),
     onConfigChanged: () => {},
     webDir: opts.webDir ?? null,
   }
   const app = createApp(deps)
+  cleanups.unshift(() => void deps.outside.shutdown())
 
   const request = async (pathname: string, init: { method?: string; body?: unknown; cookie?: string; headers?: Record<string, string> } = {}): Promise<TestResponse> => {
     const headers: Record<string, string> = { host: 'lms.test', ...init.headers }

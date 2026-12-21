@@ -2,15 +2,16 @@ import { createHash } from 'node:crypto'
 import type { Context } from 'hono'
 
 /**
- * Origin the client used to reach us, for links we hand back. Forwarded
- * headers are trusted only for this: a forged value just gives the forger
- * links that don't work for them.
+ * Origin the client used to reach us, for links we hand back. The forwarded
+ * host and scheme count only when the owner runs a proxy or tunnel in front
+ * (trustsProxy); otherwise the Host header the client sent is used.
  */
-export function publicOrigin(c: Context): string {
+export function publicOrigin(c: Context, behindProxy: boolean): string {
   const url = new URL(c.req.url)
-  const proto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim() || url.protocol.replace(':', '')
-  const host = c.req.header('x-forwarded-host')?.split(',')[0]?.trim() || c.req.header('host') || url.host
-  return `${proto}://${host}`
+  const forwarded = (name: string) => (behindProxy ? c.req.header(name)?.split(',')[0]?.trim() : undefined)
+  const proto = forwarded('x-forwarded-proto') || url.protocol.replace(':', '')
+  const host = forwarded('x-forwarded-host') || c.req.header('host') || url.host
+  return `${proto === 'https' ? 'https' : 'http'}://${host}`
 }
 
 /** Stable, non-secret id for this server (so two servers can sit side by side in an app). */
