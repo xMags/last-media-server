@@ -71,6 +71,13 @@
       "when": 1797827373322,
       "tag": "0009_plain_rocket_raccoon",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797878960524,
+      "tag": "0010_secret_pestilence",
+      "breakpoints": true
     }
   ]
 }

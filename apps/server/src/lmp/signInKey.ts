@@ -40,12 +40,22 @@ export function spendTokenOnKey(db: Db, tokenId: string, userId: number, now: Da
       .where(and(eq(oidcPayloads.kind, 'AccessToken'), eq(oidcPayloads.id, tokenId)))
       .run()
     if (spent.changes === 0) return null
-    const fresh = generateKey()
-    tx.insert(accessKeys)
-      .values({ publicId: newPublicId(), userId, label: PLAYER_KEY_LABEL, app: 'lmp', keyHash: fresh.hash, last4: fresh.last4, createdAt: now })
-      .run()
-    return fresh.key
+    return makePlayerKey(tx, userId, now)
   })
+}
+
+/** A new Player sign-in key for `userId`; the raw key is returned once and only its hash is kept. */
+export function makePlayerKey(db: Pick<Db, 'insert'>, userId: number, now: Date): string {
+  const fresh = generateKey()
+  db.insert(accessKeys)
+    .values({ publicId: newPublicId(), userId, label: PLAYER_KEY_LABEL, app: 'lmp', keyHash: fresh.hash, last4: fresh.last4, createdAt: now })
+    .run()
+  return fresh.key
+}
+
+/** Whether a key is one the Player signed in with (and so may delete when it signs out). */
+export function isPlayerSignInKey(key: { app: string | null; label: string }): boolean {
+  return key.app === 'lmp' && key.label === PLAYER_KEY_LABEL
 }
 
 /** Ends every Player sign-in of a person, for a password change. Keys made by hand in the console stay. */
@@ -75,14 +85,15 @@ export function playerSignInRoutes(deps: AppDeps) {
     if (!key) throw new ApiError(401, 'unauthorized', 'This sign-in has expired. Sign in again.')
     attempts.undo(ip)
     deps.log.info('Last Music Player signed in', { user: found.user.name })
-    return c.json({ key, name: found.user.name }, 201)
+    // `access_token` is the account API's name for it (lmp/account.ts); `key` is kept for older Players.
+    return c.json({ key, access_token: key, token_type: 'Bearer', name: found.user.name }, 201)
   })
 
   /** Signing out: the Player deletes the key it signed in with. Only a sign-in key can be deleted this way. */
   app.delete('/key', (c) => {
     const found = resolveKey(db, bearer(c.req.header('authorization')), deps.now())
     if (!found) throw new ApiError(401, 'unauthorized', 'This key is not valid on this server.')
-    if (found.key.app !== 'lmp' || found.key.label !== PLAYER_KEY_LABEL) {
+    if (!isPlayerSignInKey(found.key)) {
       throw new ApiError(403, 'not_a_sign_in_key', 'This key was made in the console. Remove it there.')
     }
     db.delete(accessKeys).where(eq(accessKeys.id, found.key.id)).run()

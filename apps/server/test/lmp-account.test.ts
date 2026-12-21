@@ -1,0 +1,244 @@
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { TagReader } from '../src/library/music.js'
+import { streamToken } from '../src/lmp/streamLinks.js'
+import { writeFile } from './fixtures.js'
+import { makeServer } from './helpers.js'
+
+/** Last Music Player signed in with this server: lmp/account.ts. */
+
+const TAGS: Record<string, { title: string; artist: string; album: string; trackNumber: number; genres?: string[] }> = {
+  '01.flac': { title: 'Opening', artist: 'Harbour Lights', album: 'Tidal', trackNumber: 1, genres: ['Ambient'] },
+  '02.flac': { title: 'Undertow', artist: 'Harbour Lights', album: 'Tidal', trackNumber: 2, genres: ['Ambient'] },
+  'a.mp3': { title: 'Signal', artist: 'Glass Coast', album: 'Static', trackNumber: 1 },
+}
+
+const reader: TagReader = async (file) => {
+  const t = TAGS[path.basename(file)]
+  if (!t) return null
+  return { common: { ...t }, format: { duration: 200, codec: 'FLAC', bitrate: 900_000, sampleRate: 44_100, bitsPerSample: 16 } } as never
+}
+
+type Init = { method?: string; body?: unknown; headers?: Record<string, string> }
+
+async function setup(now: () => Date = () => new Date()) {
+  const s = makeServer({ tagReader: reader, now })
+  const root = s.deps.env.mediaRoot
+  writeFile(root, 'music/Harbour Lights/Tidal/01.flac', 4000)
+  writeFile(root, 'music/Harbour Lights/Tidal/02.flac', 4000)
+  writeFile(root, 'music/Harbour Lights/Tidal/cover.jpg', 30)
+  writeFile(root, 'music/Glass Coast/Static/a.mp3', 3000)
+  const cookie = await s.claim()
+  await s.request('/api/libraries', { body: { name: 'Music', kind: 'music', folders: ['music'] }, cookie })
+  await s.deps.scanner.whenIdle()
+  const signIn = async (name = 'Dev', password = 'correct horse') => s.request('/v1/auth/password', { body: { name, password } })
+  const res = await signIn()
+  const { access_token: key } = await res.json()
+  const as = (bearer: string) => (p: string, init: Init = {}) => s.request(`/v1${p}`, { ...init, headers: { authorization: `Bearer ${bearer}`, ...init.headers } })
+  const call = as(key)
+  const library = async (get = call) => (await get('/music/library')).json()
+  return { s, cookie, key, call, as, signIn, library }
+}
+
+describe('Last Music Player account API', () => {
+  it('describes this server and how to sign in', async () => {
+    const { s } = await setup()
+    const res = await s.request('/v1/server')
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body).toMatchObject({
+      signIn: { browser: { authorizePath: '/oidc/auth', tokenPath: '/oidc/token', clientId: 'last-music-player', sessionPath: '/v1/sign-in/key' }, password: true },
+      features: ['search', 'lyrics', 'related'],
+    })
+    expect(typeof body.name).toBe('string')
+  })
+
+  it('signs in with a password for a key of its own, and signs out', async () => {
+    const { s, cookie, key, call, signIn } = await setup()
+    expect(key).toMatch(/^lms_[0-9A-Za-z]{32}$/)
+    expect((await signIn('Dev', 'wrong')).status).toBe(401)
+    expect((await signIn('Nobody', 'correct horse')).status).toBe(401)
+
+    const me = await (await call('/auth/me')).json()
+    expect(me.user).toMatchObject({ displayName: 'Dev', username: 'Dev' })
+    expect(me.user.id).toMatch(/^[0-9A-Za-z]{16}$/)
+    const keys = await (await s.request('/api/keys', { cookie })).json()
+    expect(keys).toEqual([expect.objectContaining({ label: 'Last Music Player sign-in', app: 'lmp' })])
+
+    expect((await call('/auth/logout', { body: {} })).status).toBe(200)
+    expect((await call('/auth/me')).status).toBe(401)
+    expect(await (await s.request('/api/keys', { cookie })).json()).toEqual([])
+  })
+
+  it('stops guessing after too many wrong passwords', async () => {
+    const { signIn } = await setup()
+    let last = 0
+    for (let i = 0; i < 12; i++) last = (await signIn('Dev', `wrong ${i}`)).status
+    expect(last).toBe(429)
+  })
+
+  it('lists every song with cover links and durable links', async () => {
+    const { library } = await setup()
+    const lib = await library()
+    expect(lib.tracks.map((t: { title: string }) => t.title).sort()).toEqual(['Opening', 'Signal', 'Undertow'])
+    const opening = lib.tracks.find((t: { title: string }) => t.title === 'Opening')
+    expect(opening).toMatchObject({ artist: 'Harbour Lights', album: 'Tidal', liked: false, provider: 'library' })
+    expect(opening.id).toMatch(/^[0-9A-Za-z]{16}$/)
+    expect(opening.sourceUrl).toMatch(/^https:\/\/lms\.invalid\/[0-9a-f]{12}\/track\/[0-9A-Za-z]{16}$/)
+    // The Player takes a cover link of exactly 22 characters after /v1/music/art/.
+    expect(opening.artworkUrl).toMatch(/^\/v1\/music\/art\/[A-Za-z0-9_-]{22}$/)
+    expect(lib.tracks.find((t: { title: string }) => t.title === 'Signal').artworkUrl).toBeUndefined()
+    expect(lib).toMatchObject({ liked: [], history: [], playlists: [] })
+  })
+
+  it('serves a cover only to a signed-in person', async () => {
+    const { s, call, library } = await setup()
+    const link = (await library()).tracks.find((t: { title: string }) => t.title === 'Opening').artworkUrl
+    expect((await call(link.slice(3))).status).toBe(200)
+    expect((await s.request(link)).status).toBe(401)
+    expect((await call('/music/art/album_0000000000000000')).status).toBe(404)
+  })
+
+  it('keeps likes per person', async () => {
+    const { s, cookie, call, as, library } = await setup()
+    const [first] = (await library()).tracks
+    expect((await call('/music/liked', { body: { track: first } })).status).toBe(200)
+    // Again is fine; it is liked once.
+    expect((await call('/music/liked', { body: { track: { sourceUrl: first.sourceUrl } } })).status).toBe(200)
+    const lib = await library()
+    expect(lib.liked.map((t: { id: string }) => t.id)).toEqual([first.id])
+    expect(lib.tracks.find((t: { id: string }) => t.id === first.id).liked).toBe(true)
+
+    // Someone else's library doesn't show it.
+    const sam = await (await s.request('/api/users', { body: { name: 'Sam' }, cookie })).json()
+    const { key: samKey } = await (await s.request('/api/keys', { body: { userId: sam.id, label: 'Sam', app: 'lmp' }, cookie })).json()
+    expect((await library(as(samKey))).liked).toEqual([])
+
+    expect((await call('/music/liked', { body: { track: { id: 'ZZZZZZZZZZZZZZZZ', title: 'x' } } })).status).toBe(404)
+    expect((await call(`/music/liked?id=${first.id}`, { method: 'DELETE' })).status).toBe(200)
+    expect((await library()).liked).toEqual([])
+  })
+
+  it('counts each play once, however often it is sent', async () => {
+    const { call, library } = await setup()
+    const [first] = (await library()).tracks
+    const events = [
+      { eventId: 'e1', track: first, playedAt: '2026-12-01T10:00:00.000Z', positionSec: 12 },
+      { eventId: 'e2', track: first, playedAt: '2026-12-02T10:00:00.000Z', positionSec: 30 },
+      { eventId: 'e3', track: { id: 'ZZZZZZZZZZZZZZZZ', title: 'gone' }, playedAt: '2026-12-02T10:00:00.000Z' },
+    ]
+    const sent = await (await call('/music/history/batch', { body: { events } })).json()
+    expect(sent).toEqual({ accepted: ['e1', 'e2', 'e3'], duplicates: [] })
+    const again = await (await call('/music/history/batch', { body: { events: events.slice(0, 1) } })).json()
+    expect(again).toEqual({ accepted: [], duplicates: ['e1'] })
+
+    const lib = await library()
+    expect(lib.tracks.find((t: { id: string }) => t.id === first.id)).toMatchObject({ playCount: 2, lastPlayedAt: '2026-12-02T10:00:00.000Z' })
+    expect(lib.history.map((h: { playedAt: string }) => h.playedAt)).toEqual(['2026-12-02T10:00:00.000Z', '2026-12-01T10:00:00.000Z'])
+
+    expect((await call('/music/history', { method: 'DELETE' })).status).toBe(200)
+    expect((await library()).history).toEqual([])
+  })
+
+  it('keeps playlists in order and only for their owner', async () => {
+    const { s, cookie, call, as, library } = await setup()
+    const [a, b, c] = (await library()).tracks
+    const created = await call('/music/playlists', { body: { name: 'Night', tracks: [a, b, a] } })
+    expect(created.status).toBe(201)
+    const { playlist } = await created.json()
+    expect(playlist).toMatchObject({ name: 'Night', tracks: [expect.objectContaining({ id: a.id }), expect.objectContaining({ id: b.id })] })
+
+    expect((await call(`/music/playlists/${playlist.id}/tracks`, { body: { track: c } })).status).toBe(200)
+    expect((await call(`/music/playlists/${playlist.id}/tracks/${a.id}`, { method: 'DELETE' })).status).toBe(200)
+    expect((await library()).playlists).toEqual([expect.objectContaining({ id: playlist.id, name: 'Night', tracks: [b.id, c.id] })])
+
+    expect((await call(`/music/playlists/${playlist.id}`, { method: 'PATCH', body: { name: 'Late', tracks: [c, b] } })).status).toBe(200)
+    expect((await library()).playlists).toEqual([expect.objectContaining({ name: 'Late', tracks: [c.id, b.id] })])
+
+    const sam = await (await s.request('/api/users', { body: { name: 'Sam' }, cookie })).json()
+    const { key: samKey } = await (await s.request('/api/keys', { body: { userId: sam.id, label: 'Sam', app: 'lmp' }, cookie })).json()
+    expect((await as(samKey)(`/music/playlists/${playlist.id}`, { method: 'DELETE' })).status).toBe(404)
+    expect((await library(as(samKey))).playlists).toEqual([])
+
+    expect((await call(`/music/playlists/${playlist.id}`, { method: 'DELETE' })).status).toBe(200)
+    expect((await library()).playlists).toEqual([])
+  })
+
+  it('merges preferences', async () => {
+    const { call } = await setup()
+    expect(await (await call('/music/preferences')).json()).toEqual({ preferences: {} })
+    await call('/music/preferences', { method: 'PUT', body: { theme: 'dark', accent: 'teal' } })
+    await call('/music/preferences', { method: 'PUT', body: { accent: null, dataSaver: true } })
+    expect(await (await call('/music/preferences')).json()).toEqual({ preferences: { theme: 'dark', dataSaver: true } })
+  })
+
+  it('plays through signed links tied to the key', async () => {
+    let clock = Date.parse('2026-12-22T12:00:00Z')
+    const { s, call, library } = await setup(() => new Date(clock))
+    const [first] = (await library()).tracks
+    const res = await call('/music/resolve', { body: { url: first.sourceUrl } })
+    expect(res.status).toBe(200)
+    const { result } = await res.json()
+    const stream = new URL(result.streamUrl)
+    expect(stream.origin).toBe('http://lms.test')
+    expect(stream.pathname).toBe(`/v1/stream/a-${first.id}`)
+    // The Player reads the expiry from the second part of the token.
+    const token = stream.searchParams.get('media_token')!
+    expect(token).toMatch(/^stream\.(\d+)\./)
+    expect(Number(token.split('.')[1])).toBeGreaterThan(clock + 60 * 60 * 1000)
+
+    // No other credential is needed, and ranges work.
+    const played = await s.request(stream.pathname + stream.search, { headers: { range: 'bytes=0-9' } })
+    expect(played.status).toBe(206)
+    expect((await call(`/music/stream?url=${encodeURIComponent(result.streamUrl)}`)).status).toBe(200)
+
+    // A link for one song doesn't open another, and a changed token doesn't work.
+    const [, other] = (await library()).tracks
+    expect((await s.request(`/v1/stream/a-${other.id}${stream.search}`)).status).toBe(403)
+    expect((await s.request(`${stream.pathname}?media_token=${token.slice(0, -1)}A`)).status).toBe(403)
+    // A forged token made without the server secret doesn't work.
+    const forged = streamToken(Buffer.alloc(32, 1), first.id, token.split('.')[2]!, clock + 1000)
+    expect((await s.request(`${stream.pathname}?media_token=${forged}`)).status).toBe(403)
+
+    // Expired links stop.
+    clock += 7 * 60 * 60 * 1000
+    expect((await s.request(stream.pathname + stream.search)).status).toBe(403)
+  })
+
+  it('ends stream links when the key goes', async () => {
+    const { s, call, library } = await setup()
+    const [first] = (await library()).tracks
+    const { result } = await (await call('/music/resolve', { body: { url: first.sourceUrl } })).json()
+    const stream = new URL(result.streamUrl)
+    expect((await s.request(stream.pathname + stream.search)).status).toBe(200)
+    await call('/auth/logout', { body: {} })
+    expect((await s.request(stream.pathname + stream.search)).status).toBe(403)
+  })
+
+  it('leaves the Provider API its own stream links', async () => {
+    const { s, cookie, library } = await setup()
+    const [owner] = await (await s.request('/api/users', { cookie })).json()
+    const { key } = await (await s.request('/api/keys', { body: { userId: owner.id, label: 'Player', app: 'lmp' }, cookie })).json()
+    const [first] = (await library()).tracks
+    expect((await s.request(`/v1/stream/t-${first.id}?access_token=${key}`)).status).toBe(200)
+  })
+
+  it('searches, finds lyrics and picks related songs', async () => {
+    const { call, library } = await setup()
+    const found = await (await call('/music/search?q=undertow')).json()
+    expect(found.results.map((t: { title: string }) => t.title)).toEqual(['Undertow'])
+    expect(await (await call('/music/lyrics?artist=x&title=Signal')).json()).toEqual({ found: false })
+    const opening = (await library()).tracks.find((t: { title: string }) => t.title === 'Opening')
+    const related = await (await call(`/music/related?sourceUrl=${encodeURIComponent(opening.sourceUrl)}`)).json()
+    expect(related.results.length).toBe(2)
+    expect(related.results.map((t: { id: string }) => t.id)).not.toContain(opening.id)
+  })
+
+  it('refuses every call without a valid key', async () => {
+    const { s } = await setup()
+    for (const p of ['/v1/auth/me', '/v1/music/library', '/v1/music/preferences', '/v1/music/search?q=a']) {
+      expect((await s.request(p)).status).toBe(401)
+      expect((await s.request(p, { headers: { authorization: 'Bearer lms_00000000000000000000000000000000' } })).status).toBe(401)
+    }
+  })
+})

@@ -414,6 +414,79 @@ export const haloSettings = sqliteTable('halo_settings', {
   updatedAt: integer('updated_at').notNull(),
 })
 
+/**
+ * What each person keeps in Last Music Player when signed in with this
+ * server (lmp/account.ts): likes, plays, playlists and app preferences.
+ * Songs are named by their public id, not a foreign key, so a rescan that
+ * briefly drops a file keeps them; reads leave out songs no longer visible.
+ */
+export const lmpLikes = sqliteTable(
+  'lmp_likes',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    trackId: text('track_id').notNull(),
+    likedAt: integer('liked_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.trackId] })],
+)
+
+export const lmpPlays = sqliteTable(
+  'lmp_plays',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** The app's id for the play, so a resent batch is not counted twice. */
+    eventId: text('event_id').notNull(),
+    trackId: text('track_id').notNull(),
+    playedAt: integer('played_at').notNull(),
+    positionSec: real('position_sec').notNull(),
+  },
+  (t) => [uniqueIndex('lmp_plays_event').on(t.userId, t.eventId), index('lmp_plays_recent').on(t.userId, t.playedAt)],
+)
+
+export const lmpPlaylists = sqliteTable(
+  'lmp_playlists',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    publicId: text('public_id').notNull().unique(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    /** Where a saved collection came from, as the app sent it. */
+    sourceUrl: text('source_url'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [index('lmp_playlists_user').on(t.userId)],
+)
+
+export const lmpPlaylistTracks = sqliteTable(
+  'lmp_playlist_tracks',
+  {
+    playlistId: integer('playlist_id')
+      .notNull()
+      .references(() => lmpPlaylists.id, { onDelete: 'cascade' }),
+    trackId: text('track_id').notNull(),
+    position: integer('position').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.playlistId, t.trackId] }), index('lmp_playlist_tracks_order').on(t.playlistId, t.position)],
+)
+
+export const lmpPreferences = sqliteTable('lmp_preferences', {
+  userId: integer('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  /** The app's preferences object (JSON). */
+  value: text('value').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+})
+
 export const settings = sqliteTable('settings', {
   key: text('key').primaryKey(),
   /** JSON-encoded value. */

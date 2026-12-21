@@ -406,9 +406,12 @@ describe('signing in to Last Music Player with this server', () => {
 
     const res = await takeKey(ctx.origin, tokens.access_token)
     expect(res.status).toBe(201)
-    const { key, name } = (await res.json()) as { key: string; name: string }
+    const { key, name, access_token, token_type } = (await res.json()) as { key: string; name: string; access_token: string; token_type: string }
     expect(key).toMatch(/^lms_[0-9A-Za-z]{32}$/)
     expect(name).toBe('Dev')
+    // The account API's names for the same key.
+    expect(access_token).toBe(key)
+    expect(token_type).toBe('Bearer')
     expect((await search(ctx.origin, key)).status).toBe(200)
     expect(await keysOf(ctx)).toEqual([expect.objectContaining({ label: 'Last Music Player sign-in', app: 'lmp' })])
 

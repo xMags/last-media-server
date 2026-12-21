@@ -68,6 +68,13 @@ export function trackById(db: Db, libIds: number[], publicId: string): TrackRow 
   return trackQuery(db, and(visible(libIds), playable, eq(mediaFiles.publicId, publicId))).get() as TrackRow | undefined
 }
 
+/** Every song the caller may see, by artist, album and track order. */
+export function allTracks(db: Db, libIds: number[]): TrackRow[] {
+  return trackQuery(db, and(visible(libIds), playable))
+    .orderBy(asc(artists.name), asc(albums.name), ...albumOrder)
+    .all() as TrackRow[]
+}
+
 export function searchTracks(db: Db, libIds: number[], q: string, limit: number, offset = 0): TrackRow[] {
   const words = q.trim().split(/\s+/).filter(Boolean).slice(0, 8)
   // Every word must appear in the title, artist or album.
