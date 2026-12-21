@@ -1,0 +1,1 @@
+ALTER TABLE `linked_services` ADD `logo_url` text;

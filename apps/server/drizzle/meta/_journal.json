@@ -64,6 +64,13 @@
       "when": 1797826463301,
       "tag": "0008_worthless_madame_masque",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797827373322,
+      "tag": "0009_plain_rocket_raccoon",
+      "breakpoints": true
     }
   ]
 }

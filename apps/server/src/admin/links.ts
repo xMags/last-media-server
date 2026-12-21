@@ -36,7 +36,18 @@ const UpdateBody = z.object({
   url: Address.optional(),
   /** A provider's new key; '' removes it. */
   token: z.string().trim().max(1024).optional(),
+  /** A logo address of the owner's choosing; '' goes back to the service's own. */
+  logo: z.union([z.literal(''), z.string().trim().max(2048).refine(isImageAddress, 'Use an http or https address.')]).optional(),
 })
+
+function isImageAddress(value: string): boolean {
+  try {
+    const u = new URL(value)
+    return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password
+  } catch {
+    return false
+  }
+}
 
 const OrderBody = z.object({ ids: z.array(z.string().min(1).max(64)).max(100) })
 
@@ -87,6 +98,9 @@ function toDto(row: LinkRow) {
     enabled: row.enabled,
     position: row.position,
     hideCatalogs: row.hideCatalogs,
+    /** What to show: the owner's choice, else the add-on's own. */
+    logo: row.logoUrl ?? addonFacts(row)?.logo ?? null,
+    customLogo: row.logoUrl !== null,
     addon: addonFacts(row),
     status,
     lastError: row.lastError,
@@ -209,6 +223,7 @@ export function linkRoutes(deps: AppDeps) {
     const changes: Partial<LinkRow> = {}
     if (body.name !== undefined) changes.name = body.name
     if (body.enabled !== undefined) changes.enabled = body.enabled
+    if (body.logo !== undefined) changes.logoUrl = body.logo || null
     if (body.hideCatalogs !== undefined) {
       if (row.kind !== 'addon') throw new ApiError(400, 'not_an_addon', 'Only video add-ons have catalogues.')
       changes.hideCatalogs = body.hideCatalogs

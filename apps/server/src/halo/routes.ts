@@ -182,7 +182,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
       .catch(() => null)
     if (filesManifest) global.push({ id: FILES_ADDON_ID, transportUrl: `${filesBase}/manifest.json`, manifest: filesManifest, position: 0 })
     for (const { link, manifest } of linked) {
-      const parsed = parseManifest({ version: '0.0.0', ...manifest })
+      const parsed = parseManifest({ version: '0.0.0', ...manifest, ...(link.logoUrl ? { logo: link.logoUrl } : {}) })
       if (!parsed) continue
       // Off Home for everyone: Halo gets the entry without its catalogues, and the flag so it can say why.
       const entry: Effective = { id: link.publicId, transportUrl: `${link.url}/manifest.json`, manifest: parsed, position: global.length }

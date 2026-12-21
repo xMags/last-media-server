@@ -87,6 +87,16 @@ describe('linking services', () => {
     const moved = await (await s.request(`/api/links/${link.id}`, { method: 'PATCH', body: { url: `${OTHER}/manifest.json` }, cookie })).json()
     expect(moved).toMatchObject({ address: 'http://addon.test/••••/manifest.json', addon: { version: '1.1.0' }, status: 'online' })
     expect((await s.request(`/api/links/${link.id}`, { method: 'PATCH', body: { token: 'x' }, cookie })).status).toBe(400)
+
+    // The owner's logo wins over the add-on's own, and '' goes back to it.
+    expect(moved).toMatchObject({ logo: 'https://addon.test/logo.png', customLogo: false })
+    for (const bad of ['javascript:alert(1)', 'data:image/png;base64,AA', 'https://u:p@img.test/x.png', 'not a url']) {
+      expect((await s.request(`/api/links/${link.id}`, { method: 'PATCH', body: { logo: bad }, cookie })).status).toBe(400)
+    }
+    const custom = await (await s.request(`/api/links/${link.id}`, { method: 'PATCH', body: { logo: 'https://img.test/mine.png' }, cookie })).json()
+    expect(custom).toMatchObject({ logo: 'https://img.test/mine.png', customLogo: true, addon: { logo: 'https://addon.test/logo.png' } })
+    const reset = await (await s.request(`/api/links/${link.id}`, { method: 'PATCH', body: { logo: '' }, cookie })).json()
+    expect(reset).toMatchObject({ logo: 'https://addon.test/logo.png', customLogo: false })
   })
 
   it('explains why an address could not be linked', async () => {

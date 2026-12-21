@@ -142,6 +142,10 @@ describe('Halo account API', () => {
     expect(global.map((a: { id: string }) => a.id)).toEqual(['lms-files', 'L1nkStreams00002', 'L1nkCinemeta0001'])
     expect(global[2]).toMatchObject({ hideCatalogs: true, manifest: { catalogs: [] } })
     expect(global[1].hideCatalogs).toBeUndefined()
+    // A logo the owner set reaches Halo in place of the add-on's own.
+    await s.request('/api/links/L1nkStreams00002', { method: 'PATCH', body: { logo: 'https://img.test/streams.png' }, cookie })
+    const again = (await (await call('/addons', { bearer })).json()).global
+    expect(again[1].manifest.logo).toBe('https://img.test/streams.png')
   })
 
   it('finds streams from the files and the linked add-ons, ranked', async () => {
