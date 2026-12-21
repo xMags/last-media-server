@@ -200,9 +200,12 @@ describe('Last Music Player account API', () => {
     expect((await call(`/music/stream?url=${encodeURIComponent(result.streamUrl)}`)).status).toBe(200)
 
     // A link for one song doesn't open another, and a changed token doesn't work.
+    // Its signature starts after the last dot; the last character alone may carry unused bits.
+    const at = token.lastIndexOf('.') + 1
+    const changed = token.slice(0, at) + (token[at] === 'A' ? 'B' : 'A') + token.slice(at + 1)
     const [, other] = (await library()).tracks
     expect((await s.request(`/v1/stream/a-${other.id}${stream.search}`)).status).toBe(403)
-    expect((await s.request(`${stream.pathname}?media_token=${token.slice(0, -1)}A`)).status).toBe(403)
+    expect((await s.request(`${stream.pathname}?media_token=${changed}`)).status).toBe(403)
     // A forged token made without the server secret doesn't work.
     const forged = streamToken(Buffer.alloc(32, 1), first.id, token.split('.')[2]!, clock + 1000)
     expect((await s.request(`${stream.pathname}?media_token=${forged}`)).status).toBe(403)
