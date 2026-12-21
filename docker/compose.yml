@@ -3,8 +3,10 @@
 #   docker compose -f docker/compose.yml up -d
 #   docker logs last-media-server      # shows the one-time setup code
 #
-# Point MEDIA_DIR at the folder that holds your films, TV and music
-# (for example MEDIA_DIR=/srv/media). It is mounted read only.
+# Point MEDIA_DIR at the folder or drive that holds your films, TV and music
+# (for example MEDIA_DIR=/srv/media, or a whole drive). It is mounted read only.
+# Mount a broad parent once; you then pick library folders inside it from the
+# console, without editing this file again.
 services:
   last-media-server:
     image: last-media-server:local
@@ -18,6 +20,11 @@ services:
     volumes:
       - lms-config:/config
       - ${MEDIA_DIR:-./media}:/media:ro
+      # More than one drive or share? Replace the line above with one line per
+      # drive, each under its own name in /media, for example:
+      #   - D:\:/media/D:ro
+      #   - E:\:/media/E:ro
+      #   - /mnt/disk2:/media/disk2:ro
 
 volumes:
   lms-config:

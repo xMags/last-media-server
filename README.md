@@ -47,6 +47,12 @@ docker logs last-media-server   # shows the one-time setup code
 
 Open `http://<your-server>:4810`, enter the setup code, and add your folders.
 
+`MEDIA_DIR` is mounted read only. Point it at a broad parent, such as your
+media drive or NAS share, rather than one folder: the console then browses
+everything inside it, shows what each folder holds, and you pick library
+folders there without editing the compose file again. For several drives,
+`docker/compose.yml` shows how to mount each one.
+
 ## Reaching it from outside your home
 
 Open **Outside access** in the console and pick one:
