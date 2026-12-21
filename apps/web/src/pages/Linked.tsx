@@ -58,11 +58,11 @@ function LinkDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => 
 
   return (
     <Dialog
-      title="Link a service"
+      title="Add an add-on"
       onClose={onClose}
       footer={<>
         <button type="button" className="btn" onClick={onClose}>Cancel</button>
-        <button type="button" className="btn primary" disabled={busy || !url.trim()} onClick={() => submit()}>{busy ? 'Checking…' : 'Link service'}</button>
+        <button type="button" className="btn primary" disabled={busy || !url.trim()} onClick={() => submit()}>{busy ? 'Checking…' : 'Add add-on'}</button>
       </>}
     >
       <form className="form" onSubmit={submit}>
@@ -112,7 +112,7 @@ function ServiceTable({ group, onToggle, onOrder }: { group: LinkedService[]; on
           <thead>
             <tr>
               <th scope="col" style={{ width: 36 }}><span className="sr-only">Order</span></th>
-              <th scope="col">Service</th>
+              <th scope="col">Add-on</th>
               <th scope="col">{addons ? 'Offers' : 'Kind'}</th>
               {addons && <th scope="col">Catalogs</th>}
               <th scope="col">Status</th>
@@ -146,7 +146,7 @@ function ServiceTable({ group, onToggle, onOrder }: { group: LinkedService[]; on
                     <span className="svc-cell">
                       <Logo src={l.logo} kind={l.kind} size={38} />
                       <span className="svc-cell-text">
-                        <Link to={`/linked/${l.id}`} className="svc-name">{l.name}</Link>
+                        <Link to={`/addons/${l.id}`} className="svc-name">{l.name}</Link>
                         <span className="svc-meta">{l.addon?.version ? `v${l.addon.version}` : l.address}</span>
                       </span>
                     </span>
@@ -200,14 +200,14 @@ export function LinkedPage() {
   return (
     <>
       <header className="page-head">
-        <h1>Linked services</h1>
-        <button type="button" className="btn primary" onClick={() => setAdding(true)}><I.Plus size={15} />Link a service</button>
-        <p>Results from these services appear next to your own files. They play straight from the service; nothing passes through this server.</p>
+        <h1>Add-ons</h1>
+        <button type="button" className="btn primary" onClick={() => setAdding(true)}><I.Plus size={15} />Add add-on</button>
+        <p>Results from these add-ons appear next to your own files, for everyone. They play straight from the add-on, never through this server.</p>
       </header>
       {(links.error || error) && <div className="notice error" role="alert">{links.error ?? error}</div>}
 
       {list && list.length === 0 && (
-        <section className="box"><div className="empty">Nothing linked yet. Link a video add-on to pass its catalogues, details, streams and subtitles on to Halo, or another music provider to add its songs to Last Music Player.</div></section>
+        <section className="box"><div className="empty">No add-ons yet. Add a video add-on to pass its catalogues, details, streams and subtitles on to Halo, or a music provider to add its songs to Last Music Player.</div></section>
       )}
 
       {list && groups.map(({ kind, title, hint }) => {
@@ -381,7 +381,7 @@ export function LinkedDetailPage({ id }: { id: string }) {
     await reload()
   }
 
-  const back = <Link to="/linked" className="back-link"><I.Back size={15} />Linked services</Link>
+  const back = <Link to="/addons" className="back-link"><I.Back size={15} />Add-ons</Link>
 
   if (error) return <>{back}<div className="notice error" role="alert">{error}</div></>
   if (!link) return back
@@ -405,7 +405,7 @@ export function LinkedDetailPage({ id }: { id: string }) {
 
       <section className="box">
         <h2>Settings</h2>
-        <Setting label="Use this service" hint={link.enabled ? 'On for everyone using this server.' : 'Off: apps get nothing from it.'} htmlFor="svc-on">
+        <Setting label="Use this add-on" hint={link.enabled ? 'On for everyone using this server.' : 'Off: apps get nothing from it.'} htmlFor="svc-on">
           <input id="svc-on" type="checkbox" role="switch" className="switch" checked={link.enabled} onChange={(e) => void patch({ enabled: e.target.checked })} />
         </Setting>
         {addon && catalogs.length > 0 && (
@@ -444,15 +444,15 @@ export function LinkedDetailPage({ id }: { id: string }) {
       </section>
 
       <section className="box">
-        <Setting label="Remove this service" hint="Its results stop appearing in your apps. To bring it back you need its address again.">
+        <Setting label="Remove this add-on" hint="Its results stop appearing in your apps. To bring it back you need its address again.">
           <button type="button" className="btn danger" onClick={() => setRemoving(true)}><I.Trash size={14} />Remove</button>
         </Setting>
       </section>
 
       {changing && <ChangeDialog link={link} onClose={() => setChanging(false)} onSaved={() => void reload()} />}
       {removing && (
-        <Confirm title="Remove service" text={<>Remove <b>{link.name}</b>? Its results stop appearing in your apps.</>} action="Remove service"
-          onConfirm={async () => { await api(`/links/${link.id}`, { method: 'DELETE' }); navigate('/linked') }} onClose={() => setRemoving(false)} />
+        <Confirm title="Remove add-on" text={<>Remove <b>{link.name}</b>? Its results stop appearing in your apps.</>} action="Remove add-on"
+          onConfirm={async () => { await api(`/links/${link.id}`, { method: 'DELETE' }); navigate('/addons') }} onClose={() => setRemoving(false)} />
       )}
     </>
   )

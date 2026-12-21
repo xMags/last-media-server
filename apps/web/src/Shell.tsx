@@ -18,21 +18,28 @@ const PAGES = {
   '/attention': AttentionPage,
   '/users': UsersPage,
   '/connect': ConnectPage,
-  '/linked': LinkedPage,
+  '/addons': LinkedPage,
   '/settings': SettingsPage,
 } as const
 
 /** Pages of forms and text sit in a centred column; table pages keep the full width. */
 const NARROW = new Set<string>(['/connect', '/settings'])
 
-/** A page of one linked service: `/linked/<public id>`. */
-const LINKED_DETAIL = /^\/linked\/([A-Za-z0-9_-]{1,64})$/
+/** A page of one add-on: `/addons/<public id>`. */
+const LINKED_DETAIL = /^\/addons\/([A-Za-z0-9_-]{1,64})$/
 
 export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const path = usePath()
+  // The page was called Linked services; old bookmarks land on its new address.
+  useEffect(() => {
+    if (path === '/linked' || path.startsWith('/linked/')) {
+      window.history.replaceState(null, '', path.replace(/^\/linked/, '/addons'))
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    }
+  }, [path])
   const linkedId = LINKED_DETAIL.exec(path)?.[1]
   // A detail page belongs to its list in the sidebar.
-  const section = linkedId ? '/linked' : path
+  const section = linkedId ? '/addons' : path
   const Page = PAGES[path as keyof typeof PAGES] ?? OverviewPage
   // The sidebar count, the offline banner and the status on Settings come from one light poll.
   const { data: overview, error } = useData(() => api<Overview>('/overview'), [], 10_000)
@@ -66,7 +73,7 @@ export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           {nav('/users', 'Users and keys', <I.Users />)}
           {nav('/connect', 'Connect apps', <I.Link />)}
           <div className="nav-group">Server</div>
-          {nav('/linked', 'Linked services', <I.Share />)}
+          {nav('/addons', 'Add-ons', <I.Blocks />)}
           {nav('/settings', 'Settings', <I.Sliders />)}
           <div className="nav-foot">
             <div className="row" style={{ gap: 10, flexWrap: 'nowrap' }}>
