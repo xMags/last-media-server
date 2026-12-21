@@ -249,7 +249,7 @@ export function providerRoutes(deps: AppDeps) {
     const ref = parseSourceUrl(sid, c.req.query('url'))
     const id = fromId ?? (ref?.kind === 'track' ? ref.id : undefined)
     const track = id ? trackById(db, libIds, id) : undefined
-    if (track) return serveFile(track.path, { method: c.req.method, range: c.req.header('range'), within: deps.env.mediaRoot })
+    if (track) return serveFile(track.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: deps.env.mediaRoot })
     const url = c.req.query('url')
     if (!fromId && isForeign(url)) {
       // A linked service's track: the player is sent there, the bytes never pass through here.

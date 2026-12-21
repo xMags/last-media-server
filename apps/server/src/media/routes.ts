@@ -29,7 +29,7 @@ export function mediaRoutes(deps: AppDeps) {
     // An ignored file is out of every list, and its old links stop too.
     if (!file || file.status === 'ignored') throw denied()
     authorise('f', id, c.req.param('token'), file.libraryId)
-    return serveFile(file.path, { method: c.req.method, range: c.req.header('range'), within: deps.env.mediaRoot })
+    return serveFile(file.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: deps.env.mediaRoot })
   })
 
   app.on(['GET', 'HEAD'], '/s/:id/:token/:name', async (c) => {
@@ -42,7 +42,7 @@ export function mediaRoutes(deps: AppDeps) {
       .get()
     if (!sub) throw denied()
     authorise('s', id, c.req.param('token'), sub.libraryId)
-    return serveFile(sub.path, { method: c.req.method, range: c.req.header('range'), within: deps.env.mediaRoot }, { 'access-control-allow-origin': '*' })
+    return serveFile(sub.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: deps.env.mediaRoot }, { 'access-control-allow-origin': '*' })
   })
 
   return app

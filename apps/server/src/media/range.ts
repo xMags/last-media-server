@@ -66,42 +66,62 @@ export function contentTypeFor(file: string): string {
   return TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream'
 }
 
+/** The opened file's real location, from the kernel, where the platform offers it (Linux, as in the container). */
+async function openedPath(fd: number): Promise<string | null> {
+  if (process.platform !== 'linux') return null
+  return fs.promises.readlink(`/proc/self/fd/${fd}`).catch(() => null)
+}
+
+const notFound = () =>
+  new Response(JSON.stringify({ code: 'not_found', message: 'That file is no longer on the server.' }), {
+    status: 404,
+    headers: { 'content-type': 'application/json' },
+  })
+
 /**
  * Serves a file with byte-range support (seeking). Streams from disk; the
  * read stream is destroyed if the client goes away.
  *
- * `within` is the media root. The file is resolved through any links first and
- * served only if it really lies inside it, then opened by that resolved path:
- * a link checked at scan time can be re-pointed later (at /config, say), so the
- * check is made again on every request.
+ * `within` is the media root, and the file is served only if it really lies
+ * inside it. A link checked at scan time can be re-pointed later (at /config,
+ * say), so this is checked on every request: the path is resolved through any
+ * links, opened, and on Linux the opened file's own path is read back from the
+ * kernel and checked again, so a folder swapped for a link between the two
+ * steps can't slip another file in.
+ *
+ * `ifRange` is the client's If-Range: a range is honoured only while the file
+ * is unchanged since that date, otherwise the whole file is sent.
  */
-export async function serveFile(file: string, req: { method: string; range: string | undefined; within: string }, extraHeaders: Record<string, string> = {}): Promise<Response> {
-  let st: fs.Stats
+export async function serveFile(file: string, req: { method: string; range: string | undefined; ifRange?: string; within: string }, extraHeaders: Record<string, string> = {}): Promise<Response> {
   // The type follows the name the library knows, not the target a link points at.
   const type = contentTypeFor(file)
+  let handle: fs.promises.FileHandle | undefined
+  let st: fs.Stats
   try {
     const [real, root] = await Promise.all([fs.promises.realpath(file), fs.promises.realpath(req.within)])
-    const rel = path.relative(root, real)
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('outside the media folder')
-    file = real
-    st = await fs.promises.stat(file)
+    if (!inside(root, real)) throw new Error('outside the media folder')
+    handle = await fs.promises.open(real, 'r')
+    const actual = await openedPath(handle.fd)
+    if (actual !== null && !inside(root, actual)) throw new Error('outside the media folder')
+    st = await handle.stat()
     if (!st.isFile()) throw new Error('not a file')
   } catch {
-    return new Response(JSON.stringify({ code: 'not_found', message: 'That file is no longer on the server.' }), {
-      status: 404,
-      headers: { 'content-type': 'application/json' },
-    })
+    await handle?.close().catch(() => undefined)
+    return notFound()
   }
   const size = st.size
+  const lastModified = st.mtime.toUTCString()
   const headers: Record<string, string> = {
     'accept-ranges': 'bytes',
     'content-type': type,
-    'last-modified': st.mtime.toUTCString(),
+    'last-modified': lastModified,
     'cache-control': 'private, max-age=3600',
     ...extraHeaders,
   }
-  const range = parseRange(req.range, size)
+  const rangeHeader = req.ifRange !== undefined && req.ifRange !== lastModified ? undefined : req.range
+  const range = parseRange(rangeHeader, size)
   if (range === 'unsatisfiable') {
+    await handle.close()
     return new Response(null, { status: 416, headers: { ...headers, 'content-range': `bytes */${size}` } })
   }
   const start = range?.start ?? 0
@@ -110,7 +130,16 @@ export async function serveFile(file: string, req: { method: string; range: stri
   headers['content-length'] = String(length)
   if (range) headers['content-range'] = `bytes ${start}-${end}/${size}`
   const status = range ? 206 : 200
-  if (req.method === 'HEAD' || length === 0) return new Response(null, { status, headers })
-  const stream = fs.createReadStream(file, { start, end, highWaterMark: 256 * 1024 })
+  if (req.method === 'HEAD' || length === 0) {
+    await handle.close()
+    return new Response(null, { status, headers })
+  }
+  // The stream owns the handle from here and closes it when done or destroyed.
+  const stream = handle.createReadStream({ start, end, highWaterMark: 256 * 1024 })
   return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>, { status, headers })
+}
+
+function inside(root: string, p: string): boolean {
+  const rel = path.relative(root, p)
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
 }

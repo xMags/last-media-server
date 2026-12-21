@@ -354,13 +354,13 @@ export function subsonicRoutes(deps: AppDeps) {
     stream: ({ c, p, user }) => {
       const t = trackById(db, musicLibs(user).ids, need(p, 'id'))
       if (!t) throw ERR.notFound('Song')
-      return serveFile(t.path, { method: c.req.method, range: c.req.header('range'), within: deps.env.mediaRoot })
+      return serveFile(t.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: deps.env.mediaRoot })
     },
     download: ({ c, p, user }) => {
       const t = trackById(db, musicLibs(user).ids, need(p, 'id'))
       if (!t) throw ERR.notFound('Song')
       const name = path.basename(t.path).replace(/[^\w.\- ()[\]]+/g, '_')
-      return serveFile(t.path, { method: c.req.method, range: c.req.header('range'), within: deps.env.mediaRoot }, { 'content-disposition': `attachment; filename="${name}"` })
+      return serveFile(t.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: deps.env.mediaRoot }, { 'content-disposition': `attachment; filename="${name}"` })
     },
     /** Cover ids are album ids; song and artist ids fall back to an album of theirs. */
     getCoverArt: async ({ c, p, user }) => {
