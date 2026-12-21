@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
-import { libraries, mediaFiles, subtitles, titles } from '../src/db/schema.js'
+import { libraries, libraryFolders, mediaFiles, subtitles, titles } from '../src/db/schema.js'
 import { linkToken } from '../src/media/signing.js'
 import { setupLibraries, writeFile } from './fixtures.js'
 import { makeServer } from './helpers.js'
@@ -55,6 +55,61 @@ describe('library scan', () => {
     const paths = s.deps.db.select({ p: mediaFiles.path }).from(mediaFiles).all().map((r) => r.p)
     expect(paths.some((p) => p.endsWith('Recording (2021).ts'))).toBe(true)
     expect(paths.some((p) => p.endsWith('index.ts'))).toBe(false)
+  })
+
+  it('never scans the system and app folders the picker hides', async () => {
+    const { s, root, movies } = await setupLibraries()
+    writeFile(root, 'movies/AppData/cache/clip (2020).mp4')
+    writeFile(root, 'movies/node_modules/pkg/demo (2020).mp4')
+    writeFile(root, 'movies/Extras (2020)/Extras (2020).mp4')
+    s.deps.scanner.enqueue(s.deps.db.select().from(libraries).all().find((l) => l.publicId === movies.id)!.id)
+    await s.deps.scanner.whenIdle()
+    // Relative to the media root: the test's own temp folder may sit under an AppData.
+    const paths = s.deps.db.select({ p: mediaFiles.path }).from(mediaFiles).all().map((r) => path.relative(root, r.p))
+    expect(paths.some((p) => p.includes('Extras (2020).mp4'))).toBe(true)
+    expect(paths.some((p) => p.includes('AppData') || p.includes('node_modules'))).toBe(false)
+  })
+
+  it('adds a folder only once when two requests race for it', async () => {
+    const { s, cookie, root } = await setupLibraries()
+    fs.mkdirSync(path.join(root, 'race'))
+    const body = (name: string) => ({ body: { name, kind: 'movies', folders: ['race'] }, cookie })
+    const codes = (await Promise.all([s.request('/api/libraries', body('One')), s.request('/api/libraries', body('Two'))])).map((r) => r.status).sort()
+    expect(codes).toEqual([201, 409])
+    await s.deps.scanner.whenIdle()
+  })
+
+  it('renames a library while one of its folders is missing', async () => {
+    const { s, cookie, root } = await setupLibraries()
+    fs.mkdirSync(path.join(root, 'usb'))
+    const lib = await (await s.request('/api/libraries', { body: { name: 'USB', kind: 'movies', folders: ['usb'] }, cookie })).json()
+    await s.deps.scanner.whenIdle()
+    fs.rmSync(path.join(root, 'usb'), { recursive: true })
+    expect((await s.request(`/api/libraries/${lib.id}`, { method: 'PATCH', body: { name: 'USB drive' }, cookie })).status).toBe(200)
+    // Its own stored folders are accepted unchanged; a new missing one is not.
+    expect((await s.request(`/api/libraries/${lib.id}`, { method: 'PATCH', body: { name: 'USB', folders: lib.folders }, cookie })).status).toBe(200)
+    expect((await s.request(`/api/libraries/${lib.id}`, { method: 'PATCH', body: { folders: [...lib.folders, 'nope'] }, cookie })).status).toBe(400)
+    await s.deps.scanner.whenIdle()
+  })
+
+  it('refuses a second library with the same name, in any case', async () => {
+    const { s, cookie, root, shows } = await setupLibraries()
+    fs.mkdirSync(path.join(root, 'more'))
+    const res = await s.request('/api/libraries', { body: { name: 'films', kind: 'movies', folders: ['more'] }, cookie })
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('name_taken')
+    expect((await s.request(`/api/libraries/${shows.id}`, { method: 'PATCH', body: { name: 'FILMS' }, cookie })).status).toBe(409)
+    expect((await s.request(`/api/libraries/${shows.id}`, { method: 'PATCH', body: { name: 'TV shows' }, cookie })).status).toBe(200)
+  })
+
+  it('flags libraries that shared a folder before overlaps were refused', async () => {
+    const { s, cookie, movies } = await setupLibraries()
+    const films = s.deps.db.select().from(libraries).all().find((l) => l.publicId === movies.id)!
+    const tv = s.deps.db.select().from(libraries).all().find((l) => l.publicId !== movies.id)!
+    const [folder] = s.deps.db.select().from(libraryFolders).where(eq(libraryFolders.libraryId, films.id)).all()
+    s.deps.db.insert(libraryFolders).values({ libraryId: tv.id, path: folder!.path }).run()
+    const list = await (await s.request('/api/libraries', { cookie })).json()
+    expect(list.map((l: { name: string; overlaps: string[] }) => [l.name, l.overlaps])).toEqual([['Films', ['TV Shows']], ['TV Shows', ['Films']]])
   })
 
   it('fixes a match by hand and keeps it on rescan', async () => {

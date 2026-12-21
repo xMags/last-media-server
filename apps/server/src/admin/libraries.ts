@@ -38,26 +38,40 @@ export function libraryRoutes(deps: AppDeps) {
     return lib
   }
 
-  /**
-   * Resolves the folders and refuses one that is, holds, or sits inside a
-   * folder of another library: its files would be scanned twice.
-   */
-  const resolveAll = async (input: string[], exceptLibraryId?: number) => {
-    const folders = [...new Set(await Promise.all(input.map((f) => resolveMediaFolder(deps.env.mediaRoot, f))))]
-    const others = db
-      .select({ path: libraryFolders.path, libraryId: libraryFolders.libraryId, name: libraries.name })
-      .from(libraryFolders)
-      .innerJoin(libraries, eq(libraries.id, libraryFolders.libraryId))
-      .all()
-      .filter((o) => o.libraryId !== exceptLibraryId)
-    for (const f of folders) {
-      const clash = others.find((o) => isWithin(o.path, f) || isWithin(f, o.path))
-      if (clash) throw new ApiError(409, 'folder_in_use', `${path.basename(f)} overlaps a folder of ${clash.name}.`)
-    }
+  /** Resolves folders to real paths inside the media root. Folders the library already has are kept as stored, so an unplugged drive doesn't block an edit. */
+  const resolveAll = async (input: string[], keep: string[] = []) => {
+    const folders = [...new Set(await Promise.all(input.map((f) => (keep.includes(f) ? f : resolveMediaFolder(deps.env.mediaRoot, f)))))]
     for (const f of folders) {
       if (folders.some((g) => g !== f && isWithin(g, f))) throw new ApiError(400, 'folder_nested', `${path.basename(f)} is inside another folder you picked.`)
     }
     return folders
+  }
+
+  /** Other libraries with a folder that is, holds, or sits inside one of these: their files would be scanned twice. */
+  const overlapping = (dbx: Pick<typeof db, 'select'>, folders: string[], exceptLibraryId?: number) =>
+    dbx
+      .select({ path: libraryFolders.path, libraryId: libraryFolders.libraryId, name: libraries.name })
+      .from(libraryFolders)
+      .innerJoin(libraries, eq(libraries.id, libraryFolders.libraryId))
+      .all()
+      .filter((o) => o.libraryId !== exceptLibraryId && folders.some((f) => isWithin(o.path, f) || isWithin(f, o.path)))
+
+  /**
+   * Checks run inside the write transaction: better-sqlite3 runs it
+   * synchronously, so a second request can't add the same folder or name
+   * between the check and the write.
+   */
+  const assertFree = (tx: Pick<typeof db, 'select'>, opts: { folders?: string[]; name?: string; exceptLibraryId?: number }) => {
+    if (opts.folders) {
+      const clash = overlapping(tx, opts.folders, opts.exceptLibraryId)[0]
+      if (clash) throw new ApiError(409, 'folder_in_use', `${path.basename(clash.path)} overlaps a folder of ${clash.name}.`)
+    }
+    if (opts.name) {
+      const wanted = opts.name.toLowerCase()
+      const taken = tx.select({ id: libraries.id, name: libraries.name }).from(libraries).all()
+        .find((l) => l.id !== opts.exceptLibraryId && l.name.toLowerCase() === wanted)
+      if (taken) throw new ApiError(409, 'name_taken', `There is already a library called ${taken.name}.`)
+    }
   }
 
   const toDto = (lib: LibraryRow) => {
@@ -86,6 +100,8 @@ export function libraryRoutes(deps: AppDeps) {
       bytes: Number(files?.bytes ?? 0),
       titles: titleCount?.n ?? 0,
       unmatched: unmatched?.n ?? 0,
+      /** Other libraries sharing a folder with this one (from before overlaps were refused). */
+      overlaps: [...new Set(overlapping(db, folders.map((f) => f.path), lib.id).map((o) => o.name))],
       lastScanAt: lib.lastScanAt?.toISOString() ?? null,
       lastScanError: lib.lastScanError,
       scan: progress.running?.libraryId === lib.publicId ? progress.running : progress.queued.includes(lib.publicId) ? 'queued' : null,
@@ -98,6 +114,7 @@ export function libraryRoutes(deps: AppDeps) {
     const body = await readJson(c, CreateBody)
     const folders = await resolveAll(body.folders)
     const lib = db.transaction((tx) => {
+      assertFree(tx, { folders, name: body.name })
       const row = tx.insert(libraries).values({ publicId: newPublicId(), name: body.name, kind: body.kind, createdAt: deps.now() }).returning().get()
       tx.insert(libraryFolders).values(folders.map((p) => ({ libraryId: row.id, path: p }))).run()
       return row
@@ -110,8 +127,10 @@ export function libraryRoutes(deps: AppDeps) {
   app.patch('/:id', async (c) => {
     const body = await readJson(c, UpdateBody)
     const lib = find(c.req.param('id'))
-    const folders = body.folders ? await resolveAll(body.folders, lib.id) : null
+    const current = db.select({ path: libraryFolders.path }).from(libraryFolders).where(eq(libraryFolders.libraryId, lib.id)).all().map((f) => f.path)
+    const folders = body.folders ? await resolveAll(body.folders, current) : null
     db.transaction((tx) => {
+      assertFree(tx, { folders: folders ?? undefined, name: body.name, exceptLibraryId: lib.id })
       if (body.name) tx.update(libraries).set({ name: body.name }).where(eq(libraries.id, lib.id)).run()
       if (folders) {
         tx.delete(libraryFolders).where(eq(libraryFolders.libraryId, lib.id)).run()

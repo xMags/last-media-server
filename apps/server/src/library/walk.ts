@@ -1,8 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-
-/** NAS housekeeping folders and hidden entries that never hold library media. */
-const SKIP_DIRS = new Set(['@eadir', '#recycle', '$recycle.bin', 'lost+found', '.trash', '.trashes', 'system volume information'])
+import { isBrowsable } from './folders.js'
 
 /**
  * Yields every regular file under `root`. Symlinked folders are not followed
@@ -27,7 +25,8 @@ export async function* walkFiles(root: string, signal?: AbortSignal): AsyncGener
       if (entry.name.startsWith('.')) continue
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name.toLowerCase())) stack.push(full)
+        // The folders the picker hides (system, app data, NAS housekeeping) are never scanned either.
+        if (isBrowsable(entry.name)) stack.push(full)
       } else if (entry.isFile()) {
         yield full
       } else if (entry.isSymbolicLink()) {
