@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { deleteCookie, getCookie } from 'hono/cookie'
 import { z } from 'zod'
@@ -34,6 +34,7 @@ export function authRoutes(deps: AppDeps) {
       throw new ApiError(401, 'wrong_credentials', "That name and password don't match.")
     }
     const { user } = checked
+    if (!deps.passwordSignIn.stillCurrent(user)) throw new ApiError(401, 'wrong_credentials', "That name and password don't match.")
     const now = deps.now()
     deps.db.update(users).set({ lastActiveAt: now }).where(eq(users.id, user.id)).run()
     setSessionCookie(c, createSession(deps.db, user.id, c.req.header('user-agent'), now))
@@ -60,7 +61,9 @@ export function authRoutes(deps: AppDeps) {
       throw new ApiError(403, 'wrong_password', "Your current password isn't right.")
     }
     const passwordHash = await hashPassword(body.next)
-    deps.db.update(users).set({ passwordHash }).where(eq(users.id, user.id)).run()
+    // Only over the password just checked: if it changed meanwhile (another tab, an invite reset), that change stands.
+    const changed = deps.db.update(users).set({ passwordHash }).where(and(eq(users.id, user.id), eq(users.passwordHash, user.passwordHash!))).run()
+    if (changed.changes === 0) throw new ApiError(409, 'password_changed', 'Your password was just changed somewhere else. Sign in again and retry.')
     deleteOtherSessions(deps.db, user.id, c.get('sessionId'))
     deps.oidc.store.revokeAccount(user.publicId)
     return c.body(null, 204)

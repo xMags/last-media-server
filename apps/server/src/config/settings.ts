@@ -58,7 +58,7 @@ export function getAllSettings(db: Db): AllSettings {
 export function setSettings(db: Db, values: Partial<Record<SettingKey, unknown>>): void {
   const rows: Array<{ key: string; value: string }> = []
   for (const [key, value] of Object.entries(values)) {
-    const def = SETTINGS[key as SettingKey]
+    const def = Object.hasOwn(SETTINGS, key) ? SETTINGS[key as SettingKey] : undefined
     if (!def) continue
     rows.push({ key, value: JSON.stringify(def.schema.parse(value)) })
   }

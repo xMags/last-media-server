@@ -25,7 +25,7 @@ export function settingsRoutes(deps: AppDeps) {
 
   app.patch('/', async (c) => {
     const body = await readJson(c, Body)
-    const unknown = Object.keys(body).filter((k) => !(k in SETTINGS))
+    const unknown = Object.keys(body).filter((k) => !Object.hasOwn(SETTINGS, k))
     if (unknown.length) throw new ApiError(400, 'unknown_setting', `Unknown setting: ${unknown.join(', ')}`)
     if (Object.keys(body).some((k) => OUTSIDE_ONLY.has(k))) throw new ApiError(400, 'outside_setting', 'Change how the server is reached on the Outside access page.')
     try {

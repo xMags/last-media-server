@@ -1,7 +1,7 @@
 import type { Context, MiddlewareHandler } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { SESSION_COOKIE, SESSION_TTL_MS, resolveSession } from '../auth/sessions.js'
-import type { AppDeps, AppEnv } from '../context.js'
+import { type AppDeps, type AppEnv, forwardedTrusted } from '../context.js'
 import { ApiError } from '../http/errors.js'
 
 /**
@@ -57,7 +57,7 @@ export function isHttps(c: Context): boolean {
  * can't send that without a preflight) and, when the browser says where it
  * came from, must come from this host.
  */
-export function sameOriginWrites(): MiddlewareHandler {
+export function sameOriginWrites(deps: Pick<AppDeps, 'db'>): MiddlewareHandler {
   return async (c, next) => {
     const method = c.req.method
     if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next()
@@ -69,7 +69,9 @@ export function sameOriginWrites(): MiddlewareHandler {
       } catch {
         throw new ApiError(403, 'bad_origin', 'This request came from another site.')
       }
-      if (originHost !== c.req.header('host')) {
+      // Behind the owner's proxy the browser's host arrives as X-Forwarded-Host, as some proxies rewrite Host.
+      const forwarded = forwardedTrusted(c, deps) ? c.req.header('x-forwarded-host')?.split(',')[0]?.trim() : undefined
+      if (originHost !== c.req.header('host') && originHost !== forwarded) {
         throw new ApiError(403, 'bad_origin', 'This request came from another site.')
       }
     }

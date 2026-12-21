@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import type { Db } from '../db/client.js'
 import { users } from '../db/schema.js'
 import { dummyPasswordHash, verifyPassword } from './password.js'
@@ -61,10 +61,22 @@ export class PasswordSignIn {
       await verifyPassword(await dummyPasswordHash(), password)
     }
     if (!ok || !user) return { ok: false, retryAfter: 0 }
-    this.perIp.reset(key)
+    // Only this attempt's count is taken back: a correct sign-in must not wipe the failures
+    // before it, or one working account would give its address unlimited guesses at others.
+    this.perIp.undo(key)
     this.overall.undo('all')
     this.rememberGood(key)
     return { ok: true, user }
+  }
+
+  /**
+   * Whether the password a sign-in was checked against is still the user's. Called with no
+   * await before the session or grant is made, so a password changed during the slow check
+   * can't be outlived by a sign-in that used the old one.
+   */
+  stillCurrent(user: UserRow): boolean {
+    const row = this.db.select({ passwordHash: users.passwordHash }).from(users).where(eq(users.id, user.id)).get()
+    return !!row && row.passwordHash === user.passwordHash
   }
 
   private rememberGood(key: string): void {

@@ -8,6 +8,7 @@ import { newPublicId } from '../auth/tokens.js'
 import { type AppDeps, type AppEnv, clientIp } from '../context.js'
 import { isUniqueViolation } from '../db/client.js'
 import { users } from '../db/schema.js'
+import { limitKey } from '../auth/passwordSignIn.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
 import { setSessionCookie } from './middleware.js'
@@ -29,7 +30,7 @@ export function setupRoutes(deps: AppDeps) {
   app.get('/', (c) => c.json({ claimed: ownerExists(deps) }))
 
   app.post('/claim', async (c) => {
-    const ip = clientIp(c, deps)
+    const ip = limitKey(clientIp(c, deps))
     const body = await readJson(c, ClaimBody)
     // Checked and counted with no await in between, so simultaneous guesses can't all pass.
     const wait = attempts.retryAfter(ip)

@@ -157,8 +157,11 @@ export class SignInService {
       return
     }
     const instance = this.instanceFor(origin)
-    // Koa reads this per request; it trusts X-Forwarded-* only behind the owner's proxy.
+    // Koa trusts X-Forwarded-* while `proxy` is set, and reads it lazily through the request, so it
+    // can't be switched per request safely. Instead, a request that didn't come through the
+    // owner's proxy has those headers taken away before the library sees them.
     instance.provider.proxy = behindProxy
+    if (!viaProxy) for (const h of ['x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for', 'x-forwarded-port', 'forwarded']) delete req.headers[h]
     const url = new URL(req.url ?? '/', 'http://x')
     const interaction = /^\/oidc\/interaction\/([A-Za-z0-9_-]{1,64})(\/login|\/confirm|\/abort)?$/.exec(url.pathname)
     try {
@@ -267,10 +270,14 @@ export class SignInService {
       }
       return render(401, { name, error: "That name and password don't match." })
     }
+    if (!this.deps.signIn.stillCurrent(checked.user)) return render(401, { name, error: "That name and password don't match." })
     this.deps.db.update(users).set({ lastActiveAt: new Date() }).where(eq(users.id, checked.user.id)).run()
     // Typing the password is the confirmation: sign in and grant Halo its scopes in one step.
     const accountId = checked.user.publicId
     await finish({ login: { accountId }, consent: { grantId: await this.grantFor(provider, details, accountId) } }, false)
+    // The grant was saved across awaits: if the password changed in that time, the change's
+    // revocation may have run first, so revoke again rather than leave a grant from the old password.
+    if (!this.deps.signIn.stillCurrent(checked.user)) this.store.revokeAccount(accountId)
   }
 
   private methodNotAllowed(res: ServerResponse): void {

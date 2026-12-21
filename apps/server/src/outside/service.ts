@@ -107,10 +107,12 @@ export class OutsideAccess {
 
   /** Stops the tunnel and forgets its token and address. */
   async removeToken(): Promise<void> {
-    await this.deps.tunnel.stop()
+    // Settings first, with no await between them, then the stop: a token saved while the old
+    // tunnel is shutting down then wins cleanly, instead of being erased with its tunnel left running.
     this.deps.db.delete(settings).where(eq(settings.key, TOKEN_KEY)).run()
     this.setSavedAddress('tunnel', '')
     if (getSetting(this.deps.db, 'outsideMode') === 'tunnel') setSettings(this.deps.db, { outsideMode: 'off', outsideUrl: '' })
+    await this.deps.tunnel.stop()
   }
 
   /**

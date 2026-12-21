@@ -15,12 +15,23 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A request path fit for the log: access keys (/addon/<key>), signed media links and invite
+ * tokens travel in paths, so long token-like segments and add-on keys are blanked.
+ */
+export function redactPath(p: string): string {
+  return p
+    .split('/')
+    .map((seg, i, all) => (all[i - 1] === 'addon' || /^[A-Za-z0-9_.~%-]{24,}$/.test(seg) ? '…' : seg))
+    .join('/')
+}
+
 /** Every error leaves as `{ code, message }`; unexpected ones are logged and kept vague. */
 export function handleError(err: Error, c: Context, log: Logger): Response {
   if (err instanceof ApiError) {
     for (const [k, v] of Object.entries(err.headers)) c.header(k, v)
     return c.json({ code: err.code, message: err.message }, err.status)
   }
-  log.error('Unhandled error', { path: c.req.path, error: err.stack ?? err.message })
+  log.error('Unhandled error', { path: redactPath(c.req.path), error: err.stack ?? err.message })
   return c.json({ code: 'internal', message: 'Something went wrong on the server.' }, 500)
 }
