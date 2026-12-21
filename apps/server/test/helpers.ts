@@ -2,9 +2,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach } from 'vitest'
-import { createApp } from '../src/app.js'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { createApp, createRequestListener } from '../src/app.js'
+import { PasswordSignIn } from '../src/auth/passwordSignIn.js'
 import { SetupCode } from '../src/auth/setupCode.js'
-import { type SsoFetch, SsoService } from '../src/auth/sso.js'
 import type { Env } from '../src/config/env.js'
 import type { AppDeps } from '../src/context.js'
 import { openDb } from '../src/db/client.js'
@@ -15,6 +17,7 @@ import type { FetchLike } from '../src/links/http.js'
 import { LinkedServices } from '../src/links/service.js'
 import { silentLogger } from '../src/log.js'
 import { ArtworkCache } from '../src/metadata/artwork.js'
+import { SignInService } from '../src/oidc/service.js'
 import { type MetadataProvider, noMetadata } from '../src/metadata/provider.js'
 
 const cleanups: Array<() => void> = []
@@ -27,7 +30,7 @@ export const SETUP_CODE = 'ABCD2345'
 /** Test responses: JSON bodies are loosely typed, the assertions check their shape. */
 export type TestResponse = Omit<Response, 'json'> & { json(): Promise<any> }
 
-export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike; ssoFetch?: SsoFetch } = {}) {
+export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lms-test-'))
   const mediaRoot = path.join(dir, 'media')
   fs.mkdirSync(mediaRoot)
@@ -42,6 +45,7 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
   })
   const env: Env = { configDir: dir, mediaRoot, host: '127.0.0.1', port: 0, logLevel: 'error' }
   const secret = Buffer.alloc(32, 7)
+  const passwordSignIn = new PasswordSignIn(database.db)
   const deps: AppDeps = {
     db: database.db,
     env,
@@ -53,7 +57,8 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
     metadata,
     artwork,
     links: new LinkedServices({ db: database.db, secret, log: silentLogger, now, fetch: opts.fetch }),
-    sso: new SsoService({ db: database.db, secret, log: silentLogger, fetch: opts.ssoFetch }),
+    passwordSignIn,
+    oidc: new SignInService({ db: database.db, secret, configDir: dir, log: silentLogger, signIn: passwordSignIn }),
     onConfigChanged: () => {},
     webDir: opts.webDir ?? null,
   }
@@ -77,7 +82,18 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
     return sessionCookie(res)
   }
 
-  return { app, deps, request, claim }
+  /** Serves the whole server (sign-in service included) on a real local port; returns its origin. */
+  const listen = async (): Promise<string> => {
+    const server = http.createServer(createRequestListener(deps))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(() => {
+      server.closeAllConnections()
+      server.close()
+    })
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  }
+
+  return { app, deps, request, claim, listen }
 }
 
 export function sessionCookie(res: TestResponse): string {

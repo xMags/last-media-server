@@ -1,15 +1,14 @@
-import { eq, sql } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { deleteCookie, getCookie } from 'hono/cookie'
 import { z } from 'zod'
-import { PASSWORD_MAX, PASSWORD_MIN, dummyPasswordHash, hashPassword, verifyPassword } from '../auth/password.js'
-import { FixedWindowLimiter } from '../auth/rateLimit.js'
+import { PASSWORD_MAX, PASSWORD_MIN, hashPassword, verifyPassword } from '../auth/password.js'
 import { SESSION_COOKIE, createSession, deleteOtherSessions, deleteSession } from '../auth/sessions.js'
 import { type AppDeps, type AppEnv, clientIp } from '../context.js'
 import { users } from '../db/schema.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
-import { requireOwner, requireSession, setSessionCookie } from './middleware.js'
+import { requireSession, setSessionCookie } from './middleware.js'
 
 const LoginBody = z.object({
   name: z.string().trim().min(1).max(64),
@@ -21,39 +20,20 @@ const PasswordBody = z.object({
   next: z.string().min(PASSWORD_MIN).max(PASSWORD_MAX),
 })
 
-const WINDOW_MS = 15 * 60 * 1000
-
 export function authRoutes(deps: AppDeps) {
-  // Failures per address, plus a ceiling across all addresses for spread-out guessing.
-  const perIp = new FixedWindowLimiter(10, WINDOW_MS)
-  const overall = new FixedWindowLimiter(100, WINDOW_MS)
   const app = new Hono<AppEnv>()
 
+  // Everyone signs in with the name and password of their one account: the owner, and members once they set a password.
   app.post('/login', async (c) => {
-    const ip = clientIp(c, deps)
-    const wait = Math.max(perIp.retryAfter(ip), overall.retryAfter('all'))
-    if (wait > 0) {
-      throw new ApiError(429, 'too_many_attempts', 'Too many attempts. Try again later.', { 'Retry-After': String(wait) })
-    }
     const body = await readJson(c, LoginBody)
-    const user = deps.db
-      .select()
-      .from(users)
-      .where(sql`lower(${users.name}) = lower(${body.name})`)
-      .get()
-    let ok = false
-    if (user?.role === 'owner' && user.passwordHash) {
-      ok = await verifyPassword(user.passwordHash, body.password)
-    } else {
-      // Same work as a real check, so timing doesn't reveal whether the name exists.
-      await verifyPassword(await dummyPasswordHash(), body.password)
-    }
-    if (!ok || !user) {
-      perIp.hit(ip)
-      overall.hit('all')
+    const checked = await deps.passwordSignIn.check(body.name, body.password, clientIp(c, deps))
+    if (!checked.ok) {
+      if (checked.retryAfter > 0) {
+        throw new ApiError(429, 'too_many_attempts', 'Too many attempts. Try again later.', { 'Retry-After': String(checked.retryAfter) })
+      }
       throw new ApiError(401, 'wrong_credentials', "That name and password don't match.")
     }
-    perIp.reset(ip)
+    const { user } = checked
     const now = deps.now()
     deps.db.update(users).set({ lastActiveAt: now }).where(eq(users.id, user.id)).run()
     setSessionCookie(c, createSession(deps.db, user.id, c.req.header('user-agent'), now))
@@ -72,7 +52,8 @@ export function authRoutes(deps: AppDeps) {
     return c.json({ name: user.name, role: user.role })
   })
 
-  app.post('/password', requireOwner(deps), async (c) => {
+  /** Signs out other browsers and every app signed in with the old password. */
+  app.post('/password', requireSession(deps), async (c) => {
     const body = await readJson(c, PasswordBody)
     const user = c.get('user')
     if (!user.passwordHash || !(await verifyPassword(user.passwordHash, body.current))) {
@@ -81,6 +62,7 @@ export function authRoutes(deps: AppDeps) {
     const passwordHash = await hashPassword(body.next)
     deps.db.update(users).set({ passwordHash }).where(eq(users.id, user.id)).run()
     deleteOtherSessions(deps.db, user.id, c.get('sessionId'))
+    deps.oidc.store.revokeAccount(user.publicId)
     return c.body(null, 204)
   })
 

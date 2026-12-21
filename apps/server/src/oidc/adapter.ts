@@ -1,0 +1,84 @@
+import { and, eq, lt } from 'drizzle-orm'
+import type { Adapter, AdapterPayload } from 'oidc-provider'
+import type { Db } from '../db/client.js'
+import { oidcPayloads } from '../db/schema.js'
+
+/** Expired rows are swept at most this often, on the next write. */
+const SWEEP_INTERVAL_MS = 60 * 1000
+
+/**
+ * Storage for the sign-in library (oidc-provider), in the server's SQLite
+ * database. One instance per model name (Session, Grant, AccessToken, ...).
+ * The library decides what is stored and when; this only keeps it, finds it,
+ * and forgets it when it expires.
+ */
+export class OidcStore {
+  private lastSweep = 0
+
+  constructor(
+    private readonly db: Db,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  adapter(kind: string): Adapter {
+    const { db } = this
+    const live = (row: typeof oidcPayloads.$inferSelect | undefined): AdapterPayload | undefined => {
+      if (!row) return undefined
+      if (row.expiresAt && row.expiresAt.getTime() <= this.now()) return undefined
+      const payload = JSON.parse(row.payload) as AdapterPayload
+      // The library expects `consumed` as a truthy marker on a used code or token.
+      return row.consumedAt ? { ...payload, consumed: Math.floor(row.consumedAt.getTime() / 1000) } : payload
+    }
+    const byKindAnd = (column: typeof oidcPayloads.id | typeof oidcPayloads.uid | typeof oidcPayloads.userCode, value: string) =>
+      live(db.select().from(oidcPayloads).where(and(eq(oidcPayloads.kind, kind), eq(column, value))).get())
+
+    return {
+      upsert: async (id, payload, expiresIn) => {
+        const nowMs = this.now()
+        const row = {
+          kind,
+          id,
+          payload: JSON.stringify(payload),
+          grantId: payload.grantId ?? null,
+          uid: payload.uid ?? null,
+          userCode: payload.userCode ?? null,
+          accountId: payload.accountId ?? null,
+          expiresAt: expiresIn ? new Date(nowMs + expiresIn * 1000) : null,
+          consumedAt: null,
+        }
+        db.insert(oidcPayloads)
+          .values(row)
+          .onConflictDoUpdate({ target: [oidcPayloads.kind, oidcPayloads.id], set: row })
+          .run()
+        this.sweep(nowMs)
+      },
+      find: async (id) => byKindAnd(oidcPayloads.id, id),
+      findByUid: async (uid) => byKindAnd(oidcPayloads.uid, uid),
+      findByUserCode: async (userCode) => byKindAnd(oidcPayloads.userCode, userCode),
+      consume: async (id) => {
+        db.update(oidcPayloads)
+          .set({ consumedAt: new Date(this.now()) })
+          .where(and(eq(oidcPayloads.kind, kind), eq(oidcPayloads.id, id)))
+          .run()
+      },
+      destroy: async (id) => {
+        db.delete(oidcPayloads).where(and(eq(oidcPayloads.kind, kind), eq(oidcPayloads.id, id))).run()
+      },
+      // Every kind: a grant's codes and tokens are stored under other model names.
+      revokeByGrantId: async (grantId) => {
+        db.delete(oidcPayloads).where(eq(oidcPayloads.grantId, grantId)).run()
+      },
+    }
+  }
+
+  /** Ends everything a person holds: signed-in browsers, grants, codes and tokens. */
+  revokeAccount(publicId: string): void {
+    this.db.delete(oidcPayloads).where(eq(oidcPayloads.accountId, publicId)).run()
+  }
+
+  private sweep(nowMs: number): void {
+    if (nowMs - this.lastSweep < SWEEP_INTERVAL_MS) return
+    this.lastSweep = nowMs
+    this.db.delete(oidcPayloads).where(lt(oidcPayloads.expiresAt, new Date(nowMs))).run()
+  }
+}

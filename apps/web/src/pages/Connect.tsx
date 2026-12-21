@@ -63,10 +63,14 @@ export function ConnectPage() {
         keyLabel="Create a Halo key"
         canCreate={canCreate}
         onCreate={() => setCreating('halo')}
-        steps={['Create a key for Halo. It comes with its own add-on address.', 'In Halo, open add-ons and paste that address.', 'Film and TV libraries appear as catalogues, and your files show up as a source on matching titles.']}
+        steps={[
+          <>In Halo, choose <b>Use your own server</b> and enter <span className="mono">{outside || here}/halo</span>.</>,
+          'Choose Continue, then sign in with your name and password on this server.',
+          'Your libraries, add-ons, watch history and settings stay on this server for every device you sign in on.',
+        ]}
       >
         <div className="muted">
-          Use Halo without signing in to an account: it then reads your server straight from your device, so the home network address works. Halo signed in to an account can only add an address reachable from the internet.
+          Rather not sign in? Create a Halo key instead and paste its add-on address into Halo's add-ons.
         </div>
       </AppBox>
 

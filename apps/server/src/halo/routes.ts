@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, eq, isNull, notInArray, sql } from 'drizzle-orm'
 import { Hono, type Context } from 'hono'
-import type { JWTVerifyGetKey } from 'jose'
 import { z } from 'zod'
 import type { AppDeps } from '../context.js'
 import { haloAddons, haloLibrary, haloSettings, haloWatchStates } from '../db/schema.js'
@@ -9,7 +8,9 @@ import { fetchJson } from '../links/http.js'
 import { addonRoutes, type OwnFilesOnly } from '../surfaces/addon.js'
 import { publicOrigin } from '../surfaces/common.js'
 import { haloAccessKey } from './accountKey.js'
-import { HALO_SCOPES, HaloAuth, type HaloAuthVariables, type HaloUser } from './auth.js'
+import { getSetting } from '../config/settings.js'
+import { HALO_CLIENT_ID, HALO_SCOPES, SignInService, requestOrigin } from '../oidc/service.js'
+import { HaloAuth, type HaloAuthVariables, type HaloUser } from './auth.js'
 import { parseManifest } from './core/addon/manifest.js'
 import {
   catalogExtraProblem,
@@ -38,8 +39,8 @@ import { MAX_LINE_MBPS, MAX_RUNTIME_SECONDS, MAX_SCREEN_HEIGHT, rankStreamResult
  * (apps/api/src/app.ts in the Halo repository) route for route; lookups and
  * ranking run Halo's own code (./core). Only what differs is written here:
  *
- * - Sign-in is the owner's provider: invited members, and the owner once
- *   they link their account in the console (./auth.ts).
+ * - Sign-in is this server's own sign-in service (oidc/), with each
+ *   person's name and password here (./auth.ts).
  * - The add-ons for everyone are this server's own files, then the add-ons
  *   the owner linked, in the console's order. The owner manages them in the
  *   console, so nobody is an administrator through Halo.
@@ -136,8 +137,6 @@ const OWN_ADDONS_PROBLEM = 'ownAddons must be device'
 type Effective = AddonEntry & { transportUrl: string }
 
 export interface HaloRouteOptions {
-  /** Key source for token checks, for tests. Defaults to the provider's published keys. */
-  getKey?: JWTVerifyGetKey
   /** Fetch for members' own add-ons, for tests. Defaults to Halo's guarded fetch, which refuses home-network addresses. */
   memberFetch?: typeof fetch
   /** Fetch for the owner's linked add-ons, for tests. */
@@ -146,7 +145,7 @@ export interface HaloRouteOptions {
 
 export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
   const { db } = deps
-  const auth = new HaloAuth({ db, sso: deps.sso, now: deps.now, ...(options.getKey && { getKey: options.getKey }) })
+  const auth = new HaloAuth({ db, oidc: deps.oidc, now: deps.now })
   const memberFetch = options.memberFetch ?? guardedFetch
   // The files add-on, asked in process rather than over the network.
   const files = new Hono().route('/addon', addonRoutes(deps))
@@ -216,11 +215,11 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
 
   app.get('/health', (c) => c.json({ ok: true }))
 
-  // How this server signs people in. Halo's server answers this before sign-in; so does this one.
-  app.get('/auth/config', async (c) => {
-    const signIn = await auth.signIn().catch(() => null)
-    if (!signIn) return c.json({ error: 'Signing in to Halo is not set up on this server.' }, 503)
-    return c.json({ mode: 'oidc', issuer: signIn.issuer, clientId: signIn.clientId, scopes: HALO_SCOPES })
+  // How this server signs people in: its own sign-in service, on the address Halo used to get here.
+  app.get('/auth/config', (c) => {
+    const origin = requestOrigin(c.req.header(), new URL(c.req.url).protocol === 'https:', getSetting(db, 'behindProxy'))
+    if (!origin) return c.json({ error: 'bad request' }, 400)
+    return c.json({ mode: 'oidc', issuer: SignInService.issuerFor(origin), clientId: HALO_CLIENT_ID, scopes: HALO_SCOPES })
   })
 
   const authed = new Hono<{ Variables: HaloAuthVariables }>()

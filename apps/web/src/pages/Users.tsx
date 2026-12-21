@@ -1,9 +1,8 @@
 import { type FormEvent, useState } from 'react'
-import { type AccessKey, type KeyApp, type Library, type Settings, type SsoStatus, type User, api, errorText } from '../api'
+import { type AccessKey, type KeyApp, type Library, type Settings, type User, api, errorText } from '../api'
 import { APP_LABEL, formatDate, formatDay, formatWhen } from '../format'
 import * as I from '../icons'
 import { KeyDetails, Secret } from '../keyDetails'
-import { navigate } from '../router'
 import { Confirm, Dialog, Field, useData } from '../ui'
 
 function UserDialog({ user, libraries, onClose, onSaved }: { user?: User; libraries: Library[]; onClose: () => void; onSaved: (created?: User) => void }) {
@@ -127,13 +126,14 @@ export function NewKeyDialog({ users, initialApp = 'halo', onClose, onSaved }: {
   )
 }
 
-/** Makes a fresh one-time invite link (replacing any earlier one) and shows it to copy. */
+/** Makes a fresh one-time link (replacing any earlier one) that sets or resets a member's password, and shows it to copy. */
 function InviteDialog({ user, onClose, onSaved }: { user: User; onClose: () => void; onSaved: () => void }) {
-  const { data: sso } = useData(() => api<SsoStatus>('/sso'))
   const { data: settings } = useData(() => api<Settings>('/settings'))
   const [invite, setInvite] = useState<{ token: string; expiresAt: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const reset = user.passwordSet
+  const title = reset ? `Reset ${user.name}'s password` : `Invite ${user.name}`
 
   const create = async () => {
     setBusy(true)
@@ -150,35 +150,21 @@ function InviteDialog({ user, onClose, onSaved }: { user: User; onClose: () => v
 
   const link = (origin: string) => `${origin.replace(/\/+$/, '')}/invite/${invite?.token}`
 
-  if (sso && !sso.enabled) {
-    return (
-      <Dialog
-        title={`Invite ${user.name}`}
-        onClose={onClose}
-        footer={<>
-          <button type="button" className="btn" onClick={onClose}>Close</button>
-          <button type="button" className="btn primary" onClick={() => { onClose(); navigate('/settings') }}>Open Settings</button>
-        </>}
-      >
-        <div>Invites let people sign in with your sign-on provider. Set up single sign-on in Settings first.</div>
-      </Dialog>
-    )
-  }
-
   if (!invite) {
     return (
       <Dialog
-        title={`Invite ${user.name}`}
+        title={title}
         onClose={onClose}
         footer={<>
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
-          <button type="button" className="btn primary" disabled={busy || !sso} onClick={create}>Create invite link</button>
+          <button type="button" className="btn primary" disabled={busy} onClick={create}>Create link</button>
         </>}
       >
         <div className="form">
           <div>
-            You get a link to send to {user.name}. They sign in with {sso?.label ?? 'your provider'} through it once to link their account,
-            and from then on use it to sign in here and manage their own keys.
+            {reset
+              ? <>You get a link to send to {user.name}. They choose a new password through it. Their current password works until then.</>
+              : <>You get a link to send to {user.name}. They choose a password through it, then sign in here and in Halo with their name and that password.</>}
           </div>
           {user.inviteExpiresAt && <div className="muted">A new link cancels the one you made before.</div>}
           {error && <div className="notice error" role="alert">{error}</div>}
@@ -188,23 +174,18 @@ function InviteDialog({ user, onClose, onSaved }: { user: User; onClose: () => v
   }
 
   return (
-    <Dialog title={`Invite ${user.name}`} onClose={onClose} footer={<button type="button" className="btn primary" onClick={onClose}>Done</button>}>
+    <Dialog title={title} onClose={onClose} footer={<button type="button" className="btn primary" onClick={onClose}>Done</button>}>
       <div className="form">
-        {sso && (
+        <div>Send this link to {user.name}. It works once, until {formatDate(invite.expiresAt)}, and is shown only now.</div>
+        {settings?.outsideUrl ? (
           <>
-            <div>Send this link to {user.name}. It works once, until {formatDate(invite.expiresAt)}, and is shown only now.</div>
-            {settings?.outsideUrl ? (
-              <>
-                <Field label="Invite link"><Secret value={link(settings.outsideUrl)} /></Field>
-                <Field label="On this network" hint="Only for someone on your home network."><Secret value={link(window.location.origin)} /></Field>
-              </>
-            ) : (
-              <Field label="Invite link" hint="Works on your home network. Set an outside address in Settings for people elsewhere.">
-                <Secret value={link(window.location.origin)} />
-              </Field>
-            )}
-
+            <Field label="Link"><Secret value={link(settings.outsideUrl)} /></Field>
+            <Field label="On this network" hint="Only for someone on your home network."><Secret value={link(window.location.origin)} /></Field>
           </>
+        ) : (
+          <Field label="Link" hint="Works on your home network. Set an outside address in Settings for people elsewhere.">
+            <Secret value={link(window.location.origin)} />
+          </Field>
         )}
       </div>
     </Dialog>
@@ -212,15 +193,7 @@ function InviteDialog({ user, onClose, onSaved }: { user: User; onClose: () => v
 }
 
 function SignInCell({ user }: { user: User }) {
-  if (user.role === 'owner') return <span className="muted">Password</span>
-  if (user.sso.linked) {
-    return (
-      <span className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
-        <span className="chip ok">Single sign-on</span>
-        {user.sso.email && <span className="muted" style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.sso.email}</span>}
-      </span>
-    )
-  }
+  if (user.role === 'owner' || user.passwordSet) return <span className="chip ok">Password set</span>
   if (user.inviteExpiresAt) return <span className="chip warn">Invited</span>
   return <span className="muted">Keys only</span>
 }
@@ -229,11 +202,9 @@ export function UsersPage() {
   const users = useData(() => api<User[]>('/users'))
   const keys = useData(() => api<AccessKey[]>('/keys'))
   const libs = useData(() => api<Library[]>('/libraries'))
-  const sso = useData(() => api<SsoStatus>('/sso'))
   const [editing, setEditing] = useState<User | 'new' | null>(null)
   const [removing, setRemoving] = useState<User | null>(null)
   const [inviting, setInviting] = useState<User | null>(null)
-  const [unlinking, setUnlinking] = useState<User | null>(null)
   const [newKey, setNewKey] = useState(false)
   const [revoking, setRevoking] = useState<AccessKey | null>(null)
   const reloadAll = () => { void users.reload(); void keys.reload() }
@@ -262,9 +233,9 @@ export function UsersPage() {
                   <td className="num">{u.keyCount}</td>
                   <td>{formatDay(u.lastActiveAt)}</td>
                   <td className="actions">
-                    {u.role !== 'owner' && (u.sso.linked
-                      ? <button type="button" className="link-btn" onClick={() => setUnlinking(u)}>Unlink</button>
-                      : <button type="button" className="link-btn" onClick={() => setInviting(u)}>{u.inviteExpiresAt ? 'New invite' : 'Invite'}</button>)}
+                    {u.role !== 'owner' && (
+                      <button type="button" className="link-btn" onClick={() => setInviting(u)}>{u.passwordSet ? 'Reset password' : u.inviteExpiresAt ? 'New invite' : 'Invite'}</button>
+                    )}
                     <button type="button" className="link-btn" onClick={() => setEditing(u)}>Edit</button>
                     {u.role !== 'owner' && <button type="button" className="link-btn danger" onClick={() => setRemoving(u)}>Remove</button>}
                   </td>
@@ -308,20 +279,16 @@ export function UsersPage() {
           onClose={() => setEditing(null)}
           onSaved={(created) => {
             reloadAll()
-            // A new member usually needs an invite next; offer it straight away when sign-on is on.
-            if (created && sso.data?.enabled) setInviting(created)
+            // A new member needs an invite next to set their password; offer it straight away.
+            if (created) setInviting(created)
           }}
         />
       )}
       {inviting && <InviteDialog user={inviting} onClose={() => setInviting(null)} onSaved={reloadAll} />}
       {newKey && users.data && <NewKeyDialog users={users.data} onClose={() => setNewKey(false)} onSaved={reloadAll} />}
       {removing && (
-        <Confirm title="Remove user" text={<>Remove <b>{removing.name}</b>? Their keys stop working straight away.</>} action="Remove user"
+        <Confirm title="Remove user" text={<>Remove <b>{removing.name}</b>? Their keys and app sign-ins stop working straight away.</>} action="Remove user"
           onConfirm={async () => { await api(`/users/${removing.id}`, { method: 'DELETE' }); reloadAll() }} onClose={() => setRemoving(null)} />
-      )}
-      {unlinking && (
-        <Confirm title="Unlink sign-on" text={<>Unlink <b>{unlinking.name}</b>'s sign-on account? They're signed out and need a new invite to sign in again. Their keys keep working.</>} action="Unlink"
-          onConfirm={async () => { await api(`/users/${unlinking.id}/identity`, { method: 'DELETE' }); reloadAll() }} onClose={() => setUnlinking(null)} />
       )}
       {revoking && (
         <Confirm title="Revoke key" text={<>Revoke <b>{revoking.label}</b>? Apps using it, and any links it handed out, stop working straight away.</>} action="Revoke key"

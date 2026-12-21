@@ -1,0 +1,338 @@
+import { generateKeyPairSync, hkdfSync } from 'node:crypto'
+import fs from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { TLSSocket } from 'node:tls'
+import path from 'node:path'
+import { eq } from 'drizzle-orm'
+import Provider, { type Configuration, type InteractionResults, type JWK, type KoaContextWithOIDC } from 'oidc-provider'
+import type { PasswordSignIn } from '../auth/passwordSignIn.js'
+import { getSetting } from '../config/settings.js'
+import type { Db } from '../db/client.js'
+import { users } from '../db/schema.js'
+import { clientAddress } from '../http/clientAddress.js'
+import type { Logger } from '../log.js'
+import { OidcStore } from './adapter.js'
+import { PAGE_HEADERS, confirmPage, messagePage, signInPage, signOutPage } from './pages.js'
+
+/**
+ * The server's own sign-in service, so one account (name and password on this
+ * server) signs in everywhere. Apps sign in through it with OpenID Connect;
+ * the protocol is entirely the oidc-provider library's. This module only
+ * configures it, shows the sign-in page, and checks the password.
+ *
+ * It answers under /oidc on whatever address the app used to reach the
+ * server, so the home network address and the outside address both work: one
+ * library instance per address, all sharing the same storage.
+ */
+
+export const OIDC_PATH = '/oidc'
+/** The one app that signs in here. */
+export const HALO_CLIENT_ID = 'halo'
+/** The loopback address the Halo desktop app listens on for the answer. */
+export const HALO_REDIRECT_URI = 'http://127.0.0.1:17871/callback'
+/** Scopes Halo asks for. */
+export const HALO_SCOPES = ['openid', 'profile', 'offline_access']
+
+const KEY_FILE = 'oidc-signing-key.json'
+/** Addresses kept at once. A made-up Host header can only push out an older instance, never grow memory. */
+const MAX_INSTANCES = 8
+const MAX_FORM_BYTES = 8 * 1024
+const HOST = /^[A-Za-z0-9.-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/
+
+const DAY = 24 * 60 * 60
+
+interface Deps {
+  db: Db
+  secret: Buffer
+  configDir: string
+  log: Logger
+  signIn: PasswordSignIn
+}
+
+/** The address a request reached: forwarded headers count only when the owner says a proxy sits in front. */
+export function requestOrigin(headers: Record<string, string | string[] | undefined>, encrypted: boolean, behindProxy: boolean): string | null {
+  const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v)?.split(',')[0]?.trim()
+  const proto = (behindProxy && first(headers['x-forwarded-proto'])) || (encrypted ? 'https' : 'http')
+  const host = (behindProxy && first(headers['x-forwarded-host'])) || first(headers.host)
+  if (proto !== 'http' && proto !== 'https') return null
+  if (!host || !HOST.test(host)) return null
+  return `${proto}://${host.toLowerCase()}`
+}
+
+/** The private key that signs ID tokens, made once and kept owner-only next to the server secret. */
+function loadOrCreateSigningKey(configDir: string): JWK {
+  const file = path.join(configDir, KEY_FILE)
+  if (!fs.existsSync(file)) {
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const jwk = { ...(privateKey.export({ format: 'jwk' }) as JWK), kid: `k${Date.now().toString(36)}`, alg: 'RS256', use: 'sig' }
+    try {
+      fs.writeFileSync(file, JSON.stringify(jwk), { flag: 'wx', mode: 0o600 })
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+    }
+  }
+  const jwk = JSON.parse(fs.readFileSync(file, 'utf8')) as JWK
+  if (jwk.kty !== 'RSA' || typeof jwk.d !== 'string') throw new Error(`${KEY_FILE} is not a valid signing key. Delete it to make a new one.`)
+  return jwk
+}
+
+async function readForm(req: IncomingMessage): Promise<URLSearchParams | null> {
+  const type = req.headers['content-type'] ?? ''
+  if (!type.startsWith('application/x-www-form-urlencoded')) return null
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length
+    if (size > MAX_FORM_BYTES) return null
+    chunks.push(chunk as Buffer)
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString('utf8'))
+}
+
+export class SignInService {
+  readonly store: OidcStore
+  private readonly instances = new Map<string, { provider: Provider; handle: (req: IncomingMessage, res: ServerResponse) => Promise<unknown> }>()
+  private readonly signingKey: JWK
+  private readonly cookieKey: string
+
+  constructor(private readonly deps: Deps) {
+    this.store = new OidcStore(deps.db)
+    this.signingKey = loadOrCreateSigningKey(deps.configDir)
+    this.cookieKey = Buffer.from(hkdfSync('sha256', deps.secret, Buffer.alloc(0), 'oidc-cookie-key', 32)).toString('base64url')
+  }
+
+  private serverName(): string {
+    return getSetting(this.deps.db, 'serverName')
+  }
+
+  /** The issuer apps are told to use, for a request that reached `origin`. */
+  static issuerFor(origin: string): string {
+    return `${origin}${OIDC_PATH}`
+  }
+
+  /** The library instance for an address, made on first use. */
+  providerFor(origin: string): Provider {
+    return this.instanceFor(origin).provider
+  }
+
+  private instanceFor(origin: string) {
+    const found = this.instances.get(origin)
+    if (found) {
+      // Most recently used goes last.
+      this.instances.delete(origin)
+      this.instances.set(origin, found)
+      return found
+    }
+    const provider = new Provider(SignInService.issuerFor(origin), this.configuration())
+    provider.on('server_error', (_ctx, err) => this.deps.log.warn('Sign-in service error', { error: String(err) }))
+    const callback = provider.callback()
+    const made = { provider, handle: (req: IncomingMessage, res: ServerResponse) => callback(req, res) }
+    this.instances.set(origin, made)
+    while (this.instances.size > MAX_INSTANCES) {
+      const oldest = this.instances.keys().next().value
+      if (oldest === undefined) break
+      this.instances.delete(oldest)
+    }
+    return made
+  }
+
+  /** Looks up an access token Halo sent: issued here, to Halo, still valid, for a person who still exists. */
+  async findAccessToken(token: string): Promise<typeof users.$inferSelect | null> {
+    if (token.length > 512) return null
+    // Any instance will do: tokens live in the shared storage, not in an instance.
+    const provider = this.instances.values().next().value?.provider ?? this.providerFor('http://localhost')
+    const found = await provider.AccessToken.find(token).catch(() => undefined)
+    if (!found || found.clientId !== HALO_CLIENT_ID || !found.accountId) return null
+    return this.deps.db.select().from(users).where(eq(users.publicId, found.accountId)).get() ?? null
+  }
+
+  /** Handles a request under /oidc. */
+  async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const behindProxy = getSetting(this.deps.db, 'behindProxy')
+    const origin = requestOrigin(req.headers, Boolean((req.socket as TLSSocket).encrypted), behindProxy)
+    if (!origin) {
+      res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end('Bad request')
+      return
+    }
+    const instance = this.instanceFor(origin)
+    // Koa reads this per request; it trusts X-Forwarded-* only behind the owner's proxy.
+    instance.provider.proxy = behindProxy
+    const url = new URL(req.url ?? '/', 'http://x')
+    const interaction = /^\/oidc\/interaction\/([A-Za-z0-9_-]{1,64})(\/login|\/confirm|\/abort)?$/.exec(url.pathname)
+    try {
+      if (interaction) {
+        await this.interaction(instance.provider, req, res, origin, interaction[1] ?? '', interaction[2] ?? '', behindProxy)
+        return
+      }
+      // The library works out its mount path from originalUrl, as behind any router.
+      const routed = req as IncomingMessage & { originalUrl?: string }
+      routed.originalUrl = req.url
+      req.url = (req.url ?? '/').slice(OIDC_PATH.length) || '/'
+      await instance.handle(req, res)
+    } catch (err) {
+      this.deps.log.warn('Sign-in request failed', { error: String(err) })
+      if (!res.headersSent) {
+        res.writeHead(400, PAGE_HEADERS).end(messagePage(this.serverName(), "Sign-in didn't work", 'This sign-in has expired or was opened somewhere else. Go back to the app and try again.'))
+      }
+    }
+  }
+
+  /**
+   * The grant that lets Halo have the scopes it asked for (from the ones this
+   * server offers), for the person signing in. Kept and extended if the
+   * sign-in already has one for the same person.
+   */
+  private async grantFor(provider: Provider, details: Awaited<ReturnType<Provider['interactionDetails']>>, accountId: string): Promise<string> {
+    const existing = details.grantId ? await provider.Grant.find(details.grantId) : undefined
+    const grant = existing && existing.accountId === accountId ? existing : new provider.Grant({ accountId, clientId: String(details.params.client_id) })
+    const asked = String(details.params.scope ?? '').split(' ').filter((s) => HALO_SCOPES.includes(s))
+    grant.addOIDCScope(asked.join(' '))
+    return grant.save()
+  }
+
+  /**
+   * The sign-in pages: the name and password form, or, when this browser is
+   * already signed in, a "continue as" confirmation. The library always asks
+   * for one of them before an app on this device gets tokens, so another
+   * program pretending to be Halo can't get in silently.
+   */
+  private async interaction(provider: Provider, req: IncomingMessage, res: ServerResponse, origin: string, uid: string, action: string, behindProxy: boolean): Promise<void> {
+    // The interaction cookie ties this page to the browser that started the sign-in.
+    const details = await provider.interactionDetails(req, res)
+    if (details.uid !== uid) throw new Error('interaction mismatch')
+    const base = `${OIDC_PATH}/interaction/${uid}`
+    const appName = details.params.client_id === HALO_CLIENT_ID ? 'Halo' : 'An app'
+
+    if (action === '/abort') {
+      if (req.method !== 'GET') return this.methodNotAllowed(res)
+      await provider.interactionFinished(req, res, { error: 'access_denied', error_description: 'Sign-in was cancelled.' }, { mergeWithLastSubmission: false })
+      return
+    }
+
+    // A form posted from another site is refused, on top of the interaction cookie check.
+    const sameSite = () => {
+      const from = req.headers.origin
+      if (from === undefined || from === origin) return true
+      res.writeHead(403, PAGE_HEADERS).end(messagePage(this.serverName(), "Sign-in didn't work", 'That form came from another site.'))
+      return false
+    }
+    const finish = (result: InteractionResults, merge: boolean) => provider.interactionFinished(req, res, result, { mergeWithLastSubmission: merge })
+
+    if (details.prompt.name === 'consent') {
+      const accountId = details.session?.accountId
+      const user = accountId ? this.deps.db.select().from(users).where(eq(users.publicId, accountId)).get() : undefined
+      if (!accountId || !user) {
+        await finish({ error: 'login_required', error_description: 'Sign in again.' }, false)
+        return
+      }
+      if (action === '') {
+        if (req.method !== 'GET') return this.methodNotAllowed(res)
+        res.writeHead(200, PAGE_HEADERS).end(confirmPage({ serverName: this.serverName(), appName, name: user.name, action: `${base}/confirm`, abort: `${base}/abort` }))
+        return
+      }
+      if (action !== '/confirm' || req.method !== 'POST') return this.methodNotAllowed(res)
+      if (!sameSite()) return
+      await finish({ consent: { grantId: await this.grantFor(provider, details, accountId) } }, true)
+      return
+    }
+
+    if (details.prompt.name !== 'login') {
+      await finish({ error: 'access_denied', error_description: 'This sign-in needs a step this server does not offer.' }, false)
+      return
+    }
+
+    const render = (status: number, extra: { name?: string; error?: string } = {}) => {
+      res.writeHead(status, PAGE_HEADERS).end(signInPage({ serverName: this.serverName(), appName, action: `${base}/login`, abort: `${base}/abort`, ...extra }))
+    }
+
+    if (action === '') {
+      if (req.method !== 'GET') return this.methodNotAllowed(res)
+      return render(200)
+    }
+
+    if (action !== '/login' || req.method !== 'POST') return this.methodNotAllowed(res)
+    if (!sameSite()) return
+    const form = await readForm(req)
+    const name = form?.get('name')?.trim().slice(0, 64) ?? ''
+    const password = form?.get('password') ?? ''
+    if (!name || !password || password.length > 256) return render(400, { name, error: 'Enter your name and password.' })
+    const ip = clientAddress(req.socket.remoteAddress ?? 'unknown', req.headers['x-forwarded-for'] as string | undefined, behindProxy)
+    const checked = await this.deps.signIn.check(name, password, ip)
+    if (!checked.ok) {
+      if (checked.retryAfter > 0) {
+        res.setHeader('retry-after', String(checked.retryAfter))
+        return render(429, { name, error: 'Too many attempts. Try again later.' })
+      }
+      return render(401, { name, error: "That name and password don't match." })
+    }
+    this.deps.db.update(users).set({ lastActiveAt: new Date() }).where(eq(users.id, checked.user.id)).run()
+    // Typing the password is the confirmation: sign in and grant Halo its scopes in one step.
+    const accountId = checked.user.publicId
+    await finish({ login: { accountId }, consent: { grantId: await this.grantFor(provider, details, accountId) } }, false)
+  }
+
+  private methodNotAllowed(res: ServerResponse): void {
+    res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' }).end('Method not allowed')
+  }
+
+  private configuration(): Configuration {
+    const { db } = this.deps
+    const serverName = () => this.serverName()
+    const page = (ctx: KoaContextWithOIDC, status: number, html: string) => {
+      ctx.status = status
+      ctx.set(PAGE_HEADERS)
+      ctx.body = html
+    }
+    return {
+      adapter: (name: string) => this.store.adapter(name),
+      clients: [
+        {
+          client_id: HALO_CLIENT_ID,
+          client_name: 'Halo',
+          application_type: 'native',
+          token_endpoint_auth_method: 'none',
+          grant_types: ['authorization_code', 'refresh_token'],
+          response_types: ['code'],
+          redirect_uris: [HALO_REDIRECT_URI],
+        },
+      ],
+      jwks: { keys: [this.signingKey] },
+      cookies: { keys: [this.cookieKey] },
+      scopes: HALO_SCOPES,
+      claims: { openid: ['sub'], profile: ['name', 'preferred_username'] },
+      // The account id is the user's public id; a removed person is no longer found.
+      findAccount: async (_ctx, sub) => {
+        const user = db.select().from(users).where(eq(users.publicId, sub)).get()
+        if (!user) return undefined
+        return { accountId: sub, claims: () => ({ sub, name: user.name, preferred_username: user.name }) }
+      },
+      pkce: { required: () => true },
+      interactions: { url: (_ctx, interaction) => `${OIDC_PATH}/interaction/${interaction.uid}` },
+      // Halo keeps itself signed in with refresh tokens. The library only issues them for offline_access
+      // asked with a consent prompt; Halo is the only client and first-party, so it always gets one.
+      issueRefreshToken: async (_ctx, client) => client.clientId === HALO_CLIENT_ID && client.grantTypeAllowed('refresh_token'),
+      ttl: {
+        AccessToken: 60 * 60,
+        AuthorizationCode: 60,
+        IdToken: 60 * 60,
+        Interaction: 60 * 60,
+        // Refresh tokens are replaced on every use, so a device in use stays signed in until the grant ends.
+        RefreshToken: 30 * DAY,
+        Grant: 365 * DAY,
+        Session: 30 * DAY,
+      },
+      features: {
+        devInteractions: { enabled: false },
+        revocation: { enabled: true },
+        rpInitiatedLogout: {
+          enabled: true,
+          logoutSource: (ctx, form) => page(ctx, 200, signOutPage(serverName(), form)),
+          postLogoutSuccessSource: (ctx) => page(ctx, 200, messagePage(serverName(), "You're signed out", 'You can close this tab.')),
+        },
+      },
+      renderError: (ctx, out) => {
+        page(ctx, ctx.status >= 400 ? ctx.status : 400, messagePage(serverName(), "Sign-in didn't work", out.error_description ?? 'Go back to the app and try again.'))
+      },
+    }
+  }
+}

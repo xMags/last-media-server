@@ -183,7 +183,6 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
 /* Controls */
 .btn { height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--control); color: var(--text-1); font: 500 13px var(--sans); display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; white-space: nowrap; transition: background 120ms var(--ease), border-color 120ms var(--ease), transform 80ms var(--ease); }
 .btn:hover:not(:disabled) { background: var(--control-hover); }
-a.btn:hover { color: var(--text-1); }
 .btn:active:not(:disabled) { transform: scale(0.97); }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }

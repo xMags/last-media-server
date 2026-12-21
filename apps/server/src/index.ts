@@ -1,11 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { serve } from '@hono/node-server'
-import { createApp } from './app.js'
+import http from 'node:http'
+import { createRequestListener } from './app.js'
 import { ownerExists } from './admin/setup.js'
 import { loadOrCreateSecret } from './auth/secret.js'
 import { SetupCode } from './auth/setupCode.js'
-import { SsoService } from './auth/sso.js'
+import { PasswordSignIn } from './auth/passwordSignIn.js'
 import { loadEnv } from './config/env.js'
 import type { AppDeps } from './context.js'
 import { openDb } from './db/client.js'
@@ -19,6 +19,7 @@ import { LinkedServices } from './links/service.js'
 import { ArtworkCache } from './metadata/artwork.js'
 import { createCinemeta } from './metadata/cinemeta.js'
 import { createLogger } from './log.js'
+import { SignInService } from './oidc/service.js'
 import { VERSION } from './version.js'
 
 function main(): void {
@@ -29,6 +30,7 @@ function main(): void {
   const database = openDb(path.join(env.configDir, 'lms.db'))
   const secret = loadOrCreateSecret(env.configDir)
   const now = () => new Date()
+  const passwordSignIn = new PasswordSignIn(database.db)
   const metadata = createCinemeta(log)
   const artwork = new ArtworkCache(path.join(env.configDir, 'artwork'), log)
   const scanner = new Scanner({ db: database.db, log, prober: createFfprobe(), metadata, now, artwork, music: new MusicScanner(database.db, log, now) })
@@ -43,7 +45,8 @@ function main(): void {
     metadata,
     artwork,
     links: new LinkedServices({ db: database.db, secret, log, now }),
-    sso: new SsoService({ db: database.db, secret, log }),
+    passwordSignIn,
+    oidc: new SignInService({ db: database.db, secret, configDir: env.configDir, log, signIn: passwordSignIn }),
     onConfigChanged: () => scheduler.refresh(),
     // Docker copies the console next to the server; in a checkout it sits in apps/web.
     webDir: findWebDir([
@@ -72,10 +75,10 @@ function main(): void {
     ])
   }
 
-  const app = createApp(deps)
   scheduler.start()
-  const server = serve({ fetch: app.fetch, hostname: env.host, port: env.port }, (info) => {
-    log.info('Listening', { version: VERSION, address: `${info.address}:${info.port}`, config: env.configDir })
+  const server = http.createServer(createRequestListener(deps))
+  server.listen(env.port, env.host, () => {
+    log.info('Listening', { version: VERSION, address: `${env.host}:${env.port}`, config: env.configDir })
   })
 
   let stopping = false

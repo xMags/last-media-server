@@ -1,24 +1,12 @@
-import { generateKeyPairSync } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { Hono } from 'hono'
-import { SignJWT, createLocalJWKSet, type JWK } from 'jose'
 import { describe, expect, it } from 'vitest'
-import { type SsoFetch, SsoService } from '../src/auth/sso.js'
 import { setSettings } from '../src/config/settings.js'
-import { accessKeys, linkedServices, userIdentities, users } from '../src/db/schema.js'
+import { accessKeys, linkedServices, users } from '../src/db/schema.js'
 import { haloRoutes } from '../src/halo/routes.js'
-import { silentLogger } from '../src/log.js'
+import { HALO_CLIENT_ID } from '../src/oidc/service.js'
 import { setupLibraries } from './fixtures.js'
 import type { TestResponse } from './helpers.js'
-
-const ISSUER = 'https://idp.test/realm'
-const HALO_CLIENT = 'halo'
-
-/** Discovery only: tokens are checked against keys handed to the routes directly. */
-const discovery: SsoFetch = async (url) =>
-  new URL(url).pathname === '/realm/.well-known/openid-configuration'
-    ? Response.json({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/auth`, token_endpoint: `${ISSUER}/token`, jwks_uri: `${ISSUER}/certs`, response_types_supported: ['code'], subject_types_supported: ['public'], id_token_signing_alg_values_supported: ['RS256'] })
-    : new Response('not found', { status: 404 })
 
 const CINEMETA_MANIFEST = {
   id: 'com.linvo.cinemeta',
@@ -43,12 +31,8 @@ async function setup() {
   const ctx = await setupLibraries()
   const { s, cookie } = ctx
   const db = s.deps.db
-  s.deps.sso = new SsoService({ db, secret: s.deps.secret, log: silentLogger, fetch: discovery })
-  setSettings(db, { ssoEnabled: true, ssoIssuer: ISSUER, ssoClientId: 'lms', haloClientId: HALO_CLIENT })
-
   const member = await (await s.request('/api/users', { body: { name: 'Riya' }, cookie })).json()
   const memberRow = db.select().from(users).where(eq(users.publicId, member.id)).get()!
-  db.insert(userIdentities).values({ userId: memberRow.id, issuer: ISSUER, subject: 'riya-sub', email: 'riya@example.com', createdAt: new Date() }).run()
 
   const now = new Date()
   db.insert(linkedServices).values([
@@ -56,16 +40,18 @@ async function setup() {
     { publicId: 'L1nkStreams00002', kind: 'addon', name: 'Example Streams', url: 'https://streams.test/key=owner-secret', manifest: JSON.stringify(LINKED_STREAMS), createdAt: new Date(now.getTime() + 1) },
   ]).run()
 
-  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-  const jwk = { ...(publicKey.export({ format: 'jwk' }) as JWK), kid: 'k1', alg: 'RS256' }
-  const token = (claims: Record<string, unknown> = {}, expiresIn = '5m') =>
-    new SignJWT({ sub: 'riya-sub', ...claims })
-      .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
-      .setIssuer((claims.iss as string) ?? ISSUER)
-      .setAudience((claims.aud as string) ?? HALO_CLIENT)
-      .setIssuedAt()
-      .setExpirationTime(expiresIn)
-      .sign(privateKey)
+  /** An access token as the sign-in service issues it to Halo after a sign-in (oidc.test.ts runs the real flow). */
+  const provider = s.deps.oidc.providerFor('http://lms.test')
+  const token = async (opts: { accountId?: string; clientId?: string; expiresIn?: number } = {}) => {
+    const client = (await provider.Client.find(opts.clientId ?? HALO_CLIENT_ID))!
+    const accountId = opts.accountId ?? member.id
+    const grant = new provider.Grant({ accountId, clientId: client.clientId })
+    grant.addOIDCScope('openid profile')
+    const at = new provider.AccessToken({ accountId, client, grantId: await grant.save(), scope: 'openid profile', gty: 'authorization_code' })
+    // The library's ttl override for one token; not in its type declarations.
+    if (opts.expiresIn !== undefined) (at as unknown as { expiresIn: number }).expiresIn = opts.expiresIn
+    return at.save()
+  }
 
   const linkAsked: string[] = []
   const linkFetch = (async (input: string | URL | Request) => {
@@ -86,47 +72,47 @@ async function setup() {
     return new Response('no', { status: 404 })
   }) as typeof fetch
 
-  const halo = new Hono().route('/halo', haloRoutes(s.deps, { getKey: createLocalJWKSet({ keys: [jwk] }), linkFetch, memberFetch }))
-  const call = async (path: string, init: { bearer?: string; method?: string; body?: unknown } = {}): Promise<TestResponse> =>
+  const halo = new Hono().route('/halo', haloRoutes(s.deps, { linkFetch, memberFetch }))
+  const call = async (path: string, init: { bearer?: string; method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<TestResponse> =>
     halo.request(`http://lms.test/halo${path}`, {
       method: init.method ?? (init.body === undefined ? 'GET' : 'PUT'),
-      headers: { host: 'lms.test', ...(init.bearer && { authorization: `Bearer ${init.bearer}` }), ...(init.body !== undefined && { 'content-type': 'application/json' }) },
+      headers: { host: 'lms.test', ...init.headers, ...(init.bearer && { authorization: `Bearer ${init.bearer}` }), ...(init.body !== undefined && { 'content-type': 'application/json' }) },
       ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
     })
   return { ...ctx, db, member, memberRow, token, call, linkAsked, memberAsked }
 }
 
 describe('Halo account API', () => {
-  it('tells Halo to sign in with the provider, once a Halo client is set', async () => {
+  it('tells Halo to sign in with this server, on the address it used', async () => {
     const { db, call } = await setup()
-    expect(await (await call('/auth/config')).json()).toEqual({ mode: 'oidc', issuer: ISSUER, clientId: HALO_CLIENT, scopes: ['openid', 'profile', 'email', 'offline_access'] })
-    setSettings(db, { haloClientId: '' })
-    expect((await call('/auth/config')).status).toBe(503)
+    expect(await (await call('/auth/config')).json()).toEqual({ mode: 'oidc', issuer: 'http://lms.test/oidc', clientId: 'halo', scopes: ['openid', 'profile', 'offline_access'] })
+    // Forwarded headers count only when the owner says a proxy sits in front.
+    const forwarded = { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'media.example.com' }
+    expect((await (await call('/auth/config', { headers: forwarded })).json()).issuer).toBe('http://lms.test/oidc')
+    setSettings(db, { behindProxy: true })
+    expect((await (await call('/auth/config', { headers: forwarded })).json()).issuer).toBe('https://media.example.com/oidc')
     expect((await call('/health')).status).toBe(200)
   })
 
-  it('lets in invited members with a valid token and nobody else', async () => {
-    const { call, token, member } = await setup()
+  it('lets in people with a token the sign-in service gave Halo, and nobody else', async () => {
+    const { s, db, call, token, member, cookie } = await setup()
     const me = await call('/auth/me', { bearer: await token() })
     expect(me.status).toBe(200)
     expect(await me.json()).toEqual({ id: member.id, username: 'Riya', isAdmin: false, createdAt: expect.any(Number) })
 
-    expect((await call('/auth/me')).status).toBe(401)
-    expect((await call('/auth/me', { bearer: await token({ aud: 'some-other-app' }) })).status).toBe(401)
-    expect((await call('/auth/me', { bearer: await token({ iss: 'https://evil.test/realm' }) })).status).toBe(401)
-    expect((await call('/auth/me', { bearer: await token({ sub: 'never-invited' }) })).status).toBe(401)
-    expect((await call('/auth/me', { bearer: await token({}, '-1m') })).status).toBe(401)
-    expect((await call('/auth/me', { bearer: 'not.a.token' })).status).toBe(401)
-  })
-
-  it('lets in the owner once they link their account', async () => {
-    const { db, call, token } = await setup()
     const owner = db.select().from(users).where(eq(users.role, 'owner')).get()!
-    expect((await call('/auth/me', { bearer: await token({ sub: 'owner-sub' }) })).status).toBe(401)
-    db.insert(userIdentities).values({ userId: owner.id, issuer: ISSUER, subject: 'owner-sub', email: null, createdAt: new Date() }).run()
-    const me = await call('/auth/me', { bearer: await token({ sub: 'owner-sub' }) })
-    expect(me.status).toBe(200)
-    expect(await me.json()).toEqual({ id: owner.publicId, username: owner.name, isAdmin: false, createdAt: expect.any(Number) })
+    expect(await (await call('/auth/me', { bearer: await token({ accountId: owner.publicId }) })).json()).toMatchObject({ id: owner.publicId, username: owner.name })
+
+    expect((await call('/auth/me')).status).toBe(401)
+    expect((await call('/auth/me', { bearer: 'not-a-token' })).status).toBe(401)
+    expect((await call('/auth/me', { bearer: 'x'.repeat(2000) })).status).toBe(401)
+    expect((await call('/auth/me', { bearer: await token({ accountId: 'NoSuchPerson0000' }) })).status).toBe(401)
+    expect((await call('/auth/me', { bearer: await token({ expiresIn: -60 }) })).status).toBe(401)
+
+    // Removing a person ends their Halo sign-in at once.
+    const bearer = await token()
+    expect((await s.request(`/api/users/${member.id}`, { method: 'DELETE', cookie })).status).toBe(204)
+    expect((await call('/auth/me', { bearer })).status).toBe(401)
   })
 
   it('lists the server files and the linked add-ons for everyone, without their addresses', async () => {

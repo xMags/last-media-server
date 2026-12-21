@@ -22,9 +22,12 @@ link.
   lyrics.
 - **A browser console** to add folders, fix unmatched titles, manage people and
   their keys, and link other servers.
-- **People and keys**: one owner, any number of people with their own
-  revocable keys and per-library access. Invited people can sign in with your
-  OpenID Connect provider and manage their own keys.
+- **One account per person**: one owner and any number of invited people,
+  each with a name and password on this server and per-library access. The
+  same account signs in to the console and to Halo, through the server's
+  built-in OpenID Connect sign-in. Nothing else to run or set up.
+- **Keys** for apps that don't sign in (Last Music Player, Subsonic apps, Halo
+  without an account): revocable, one per device.
 - **No accounts needed elsewhere**: metadata comes from tags, local files and
   a free public catalogue. A TMDB key is optional.
 
@@ -43,8 +46,11 @@ Open `http://<your-server>:4810`, enter the setup code, and add your folders.
 ## Security in brief
 
 - Media folders are mounted read only; the server never writes to them.
-- App keys and session tokens are stored only as hashes; the owner password
-  with Argon2id. Media links are signed and tied to a key, so revoking a key
+- App keys and session tokens are stored only as hashes; passwords with
+  Argon2id. Apps never see a password: they sign in through the server's
+  sign-in page (OpenID Connect with PKCE, via the certified `oidc-provider`
+  library), and changing a password or removing a person ends their app
+  sign-ins. Media links are signed and tied to a key, so revoking a key
   ends its links.
 - A new server can only be claimed with a code printed to its own log.
 

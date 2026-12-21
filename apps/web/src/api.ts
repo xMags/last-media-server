@@ -84,32 +84,12 @@ export interface User {
   keyCount: number
   createdAt: string
   lastActiveAt: string | null
-  /** Single sign-on: linked provider account (email shown only) and any open invite. */
-  sso: { linked: boolean; email: string | null }
+  /** Whether they have set a password through an invite (the owner always has one), and any open invite. */
+  passwordSet: boolean
   inviteExpiresAt: string | null
 }
 
-export interface SsoStatus { enabled: boolean; label: string }
-
-export interface SsoConfig {
-  enabled: boolean
-  issuer: string
-  clientId: string
-  clientSecretSet: boolean
-  label: string
-  /** Return addresses to register with the provider. */
-  redirectUris: string[]
-  /** The provider's client for the Halo app; '' while signing in to Halo is off. */
-  haloClientId: string
-  /** The return address the Halo client must allow. */
-  haloRedirectUri: string
-  /** The server address people type into Halo. */
-  haloAddress: string
-  /** The owner's own provider account, for signing in to apps. */
-  ownerLink: { linked: boolean; email: string | null }
-}
-
-export interface InviteInfo { serverName: string; name: string; label: string; enabled: boolean }
+export interface InviteInfo { serverName: string; name: string; hasPassword: boolean }
 
 /** A signed-in person's own page (members reach only this). */
 export interface MyPage {

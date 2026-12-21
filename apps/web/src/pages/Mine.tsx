@@ -4,6 +4,7 @@ import { APP_LABEL, formatDay, formatWhen } from '../format'
 import * as I from '../icons'
 import { KeyDetails, Secret } from '../keyDetails'
 import { Confirm, Dialog, Field, useData } from '../ui'
+import { PasswordBox } from './Settings'
 
 function NewMyKeyDialog({ page, onClose, onSaved }: { page: MyPage; onClose: () => void; onSaved: () => void }) {
   const [app, setApp] = useState<KeyApp>('halo')
@@ -129,12 +130,14 @@ export function MinePage({ onSignOut }: { onSignOut: () => void }) {
               <h2>Using a key</h2>
               <div className="box-body">
                 <ol className="steps">
-                  <li><b>Halo:</b> make a Halo key, then paste its add-on address into Halo's add-ons.</li>
+                  <li><b>Halo:</b> choose Use your own server, enter the server address, then sign in with your name <span className="mono">{data.name}</span> and your password. No key needed.</li>
                   <li><b>Last Music Player:</b> in Settings choose API key, then paste the server address and the key.</li>
                   <li><b>Subsonic apps:</b> add a server with the address, your name <span className="mono">{data.name}</span> as the username, and the key as the password.</li>
                 </ol>
               </div>
             </section>
+
+            <PasswordBox />
           </>
         )}
       </main>

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 /**
  * Integer `id` columns never leave the server. Anything a client sees or sends
@@ -13,7 +13,7 @@ export const users = sqliteTable(
     publicId: text('public_id').notNull().unique(),
     name: text('name').notNull(),
     role: text('role', { enum: ['owner', 'member'] }).notNull(),
-    /** Argon2id PHC string. Only the owner has one; members sign in through single sign-on. */
+    /** Argon2id PHC string. A member has none until they set one through their invite. */
     passwordHash: text('password_hash'),
     allLibraries: integer('all_libraries', { mode: 'boolean' }).notNull().default(true),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
@@ -71,29 +71,7 @@ export const accessKeys = sqliteTable(
   (t) => [index('access_keys_user').on(t.userId)],
 )
 
-/**
- * A member's account at the owner's sign-on provider. Matched on issuer and
- * subject only: those are what the provider guarantees stable and unique.
- * The email is shown to the owner and never used to match.
- */
-export const userIdentities = sqliteTable(
-  'user_identities',
-  {
-    id: integer('id').primaryKey({ autoIncrement: true }),
-    userId: integer('user_id')
-      .notNull()
-      .unique()
-      .references(() => users.id, { onDelete: 'cascade' }),
-    issuer: text('issuer').notNull(),
-    subject: text('subject').notNull(),
-    email: text('email'),
-    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
-    lastUsedAt: integer('last_used_at', { mode: 'timestamp_ms' }),
-  },
-  (t) => [uniqueIndex('user_identities_account').on(t.issuer, t.subject)],
-)
-
-/** One-time links that let a member bind their sign-on account. At most one live invite per member. */
+/** One-time links that let a member set their password. At most one live invite per member. */
 export const invites = sqliteTable('invites', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   userId: integer('user_id')
@@ -435,3 +413,32 @@ export const settings = sqliteTable('settings', {
   /** JSON-encoded value. */
   value: text('value').notNull(),
 })
+
+/**
+ * What the built-in sign-in service (oidc/) keeps between requests: sign-ins
+ * in progress, signed-in browsers, grants, codes and tokens, one row each,
+ * keyed by the library's model name and id. The payload is the library's own
+ * JSON. `accountId` is the user's public id, so everything a person holds can
+ * be revoked at once.
+ */
+export const oidcPayloads = sqliteTable(
+  'oidc_payloads',
+  {
+    kind: text('kind').notNull(),
+    id: text('id').notNull(),
+    payload: text('payload').notNull(),
+    grantId: text('grant_id'),
+    uid: text('uid'),
+    userCode: text('user_code'),
+    accountId: text('account_id'),
+    expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
+    consumedAt: integer('consumed_at', { mode: 'timestamp_ms' }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.kind, t.id] }),
+    index('oidc_payloads_grant').on(t.grantId),
+    index('oidc_payloads_uid').on(t.uid),
+    index('oidc_payloads_account').on(t.accountId),
+    index('oidc_payloads_expires').on(t.expiresAt),
+  ],
+)

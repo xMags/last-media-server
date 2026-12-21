@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from 'react'
-import { type InviteInfo, type Me, type SsoStatus, api, errorText } from '../api'
+import { type InviteInfo, type Me, api, errorText } from '../api'
 import { Logo } from '../icons'
 import { navigate } from '../router'
 import { Field, useData } from '../ui'
@@ -63,34 +63,11 @@ export function Setup({ onDone }: { onDone: (me: Me) => void }) {
   )
 }
 
-/** Why a single sign-on attempt ended, keyed by the code the server puts in `?sso_error=`. */
-const SSO_ERRORS: Record<string, string> = {
-  disabled: 'Single sign-on is turned off on this server.',
-  invite_invalid: 'This invite has expired or was already used. Ask the owner for a new one.',
-  provider_unreachable: "Can't reach the sign-in provider right now. Try again in a minute.",
-  provider_refused: "The sign-in provider didn't confirm who you are. Try again.",
-  cancelled: 'Sign-in was cancelled.',
-  expired: 'That sign-in took too long or started in another browser. Try again.',
-  not_invited: "That account hasn't been invited to this server. Ask the owner for an invite link.",
-  account_in_use: 'That account is already linked to someone else on this server.',
-  owner_password: 'The owner signs in here with a password. Your linked account is for apps.',
-}
-
-/** Reads and clears `?sso_error=` once, so a reload doesn't show it again. */
-function takeSsoError(): string | null {
-  const params = new URLSearchParams(window.location.search)
-  const code = params.get('sso_error')
-  if (!code) return null
-  window.history.replaceState(null, '', window.location.pathname)
-  return SSO_ERRORS[code] ?? "Sign-in didn't work. Try again."
-}
-
 export function SignIn({ onDone }: { onDone: (me: Me) => void }) {
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
-  const [error, setError] = useState<string | null>(takeSsoError)
+  const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const { data: sso } = useData(() => api<SsoStatus>('/sso'))
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -110,65 +87,77 @@ export function SignIn({ onDone }: { onDone: (me: Me) => void }) {
         <Brand />
         <header><h1>Sign in</h1></header>
         {error && <div className="notice error" role="alert">{error}</div>}
-        {sso?.enabled && (
-          <>
-            <a className="btn primary" href="/api/sso/start">Sign in with {sso.label}</a>
-            <div className="divider"><span>Owner</span></div>
-          </>
-        )}
         <Field label="Name">
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="username" required autoFocus={!sso?.enabled} />
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="username" required autoFocus />
         </Field>
         <Field label="Password">
           <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
         </Field>
-        <button type="submit" className={sso?.enabled ? 'btn' : 'btn primary'} disabled={busy}>Sign in</button>
+        <button type="submit" className="btn primary" disabled={busy}>Sign in</button>
       </form>
     </div>
   )
 }
 
-/** Where an invite link lands: says who it's for, then hands over to the provider. */
+/** Where an invite link lands: the member chooses the password of their account, then they're signed in. */
 export function InvitePage({ token }: { token: string }) {
-  const { data, error } = useData(() => api<InviteInfo>(`/sso/invite/${token}`))
+  const { data, error } = useData(() => api<InviteInfo>(`/invite/${token}`))
+  const [password, setPassword] = useState('')
+  const [again, setAgain] = useState('')
+  const [formError, setFormError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   if (!data && !error) return null
 
-  let body
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setFormError(null)
+    if (password !== again) return setFormError("The passwords don't match.")
+    setBusy(true)
+    try {
+      await api(`/invite/${token}`, { body: { password } })
+      // Signed in now: the console opens on their own page.
+      window.location.replace('/')
+    } catch (err) {
+      setFormError(errorText(err))
+      setBusy(false)
+    }
+  }
+
   if (!data) {
-    body = (
-      <header>
-        <h1>This invite can't be used</h1>
-        <p>It has expired or was already used. Ask the owner for a new link.</p>
-      </header>
-    )
-  } else if (!data.enabled) {
-    body = (
-      <header>
-        <h1>Sign-in is turned off</h1>
-        <p>{data.serverName} isn't accepting single sign-on right now. Ask the owner.</p>
-      </header>
-    )
-  } else {
-    body = (
-      <>
-        <header>
-          <h1>You're invited</h1>
-          <p>
-            {data.serverName} invites you as <b style={{ color: 'var(--text-1)' }}>{data.name}</b>. Sign in with {data.label} to link your
-            account. After that you sign in with it and set up your own apps.
-          </p>
-        </header>
-        <a className="btn primary" href={`/api/sso/start?invite=${encodeURIComponent(token)}`}>Sign in with {data.label}</a>
-      </>
+    return (
+      <div className="auth">
+        <div className="auth-card">
+          <Brand />
+          <header>
+            <h1>This link can't be used</h1>
+            <p>It has expired or was already used. Ask the owner for a new one.</p>
+          </header>
+        </div>
+      </div>
     )
   }
 
   return (
     <div className="auth">
-      <div className="auth-card">
+      <form className="auth-card" onSubmit={submit}>
         <Brand />
-        {body}
-      </div>
+        <header>
+          <h1>{data.hasPassword ? 'Choose a new password' : "You're invited"}</h1>
+          <p>
+            {data.serverName} {data.hasPassword ? 'resets the password for' : 'invites you as'} <b style={{ color: 'var(--text-1)' }}>{data.name}</b>.
+            {' '}Choose a password. You sign in with your name and this password here and in Halo.
+          </p>
+        </header>
+        {formError && <div className="notice error" role="alert">{formError}</div>}
+        <input type="text" value={data.name} autoComplete="username" readOnly hidden />
+        <Field label="Password" hint="At least 8 characters.">
+          <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={8} required autoFocus />
+        </Field>
+        <Field label="Password again">
+          <input className="input" type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" required />
+        </Field>
+        <button type="submit" className="btn primary" disabled={busy}>Set password</button>
+      </form>
     </div>
   )
 }
