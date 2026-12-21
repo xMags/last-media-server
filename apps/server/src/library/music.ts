@@ -6,6 +6,7 @@ import { newPublicId } from '../auth/tokens.js'
 import type { Db } from '../db/client.js'
 import { albums, artists, mediaFiles, tracks, type libraries } from '../db/schema.js'
 import type { Logger } from '../log.js'
+import { readAlacFormat } from './alac.js'
 import type { KindScanner } from './scanner.js'
 
 type LibraryRow = typeof libraries.$inferSelect
@@ -112,7 +113,9 @@ export type TagReader = (file: string) => Promise<Pick<IAudioMetadata, 'common' 
 export const readTags: TagReader = async (file) => {
   const { parseFile } = await import('music-metadata')
   try {
-    return await parseFile(file, { duration: true, skipCovers: false })
+    const { common, format } = await parseFile(file, { duration: true, skipCovers: false })
+    const alac = format.codec === 'ALAC' ? await readAlacFormat(file) : null
+    return { common, format: alac ? { ...format, bitsPerSample: alac.bitDepth, sampleRate: alac.sampleRate } : format }
   } catch {
     return null
   }
