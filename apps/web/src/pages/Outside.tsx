@@ -120,15 +120,40 @@ function TunnelBox({ view, onChanged }: { view: OutsideView; onChanged: (v: Outs
           {view.tunnel.error && <div className="notice error" role="status" style={{ marginTop: 8 }}>{view.tunnel.error}</div>}
         </li>
         <li>
-          <div className="guide-title">Add your domain as a public hostname</div>
+          <div className="guide-title">Give the tunnel your domain</div>
           <div className="guide-text">
-            In the tunnel's <b>Public hostnames</b>, add the domain you want, for example media.example.com. Set the service type to <b>HTTP</b> and the URL to:
+            In Cloudflare, select <b>Next</b> after the install command. That opens the page where the tunnel gets its address. If you already left it, open the tunnel from <b>Networks</b>, <b>Tunnels</b>, select <b>Edit</b>, then <b>Published application routes</b> and <b>Add a published application route</b>. Fill it in like this:
           </div>
-          <div className="row" style={{ gap: 8, marginTop: 6 }}><code className="code-chip">{service}</code><CopyButton text={service} /></div>
+          <dl className="cf-fields">
+            <dt>Subdomain</dt>
+            <dd><code className="code-chip">media</code><span className="muted">or any name you like</span></dd>
+            <dt>Domain</dt>
+            <dd><span className="muted">Pick your domain from the list</span></dd>
+            <dt>Path</dt>
+            <dd><span className="muted">Leave empty</span></dd>
+            <dt>Type</dt>
+            <dd><code className="code-chip">HTTP</code><span className="muted">not HTTPS</span></dd>
+            <dt>URL</dt>
+            <dd><code className="code-chip">{service}</code><CopyButton text={service} /></dd>
+          </dl>
+          <div className="guide-text">Then select <b>Save</b>. Cloudflare creates the DNS record for you. Your address is the subdomain and domain together, for example <b>media.example.com</b>.</div>
+          <ul className="guide-tips">
+            <li>Use one name in front of your domain. A longer one such as media.home.example.com needs a paid certificate from Cloudflare, so HTTPS fails without it.</li>
+            <li>Don't put a Cloudflare Access login in front of this address. Your apps sign in to this server themselves, and Access would block them.</li>
+          </ul>
         </li>
         <li>
-          <div className="guide-title">Check it below</div>
-          <div className="guide-text">Enter that domain under <b>Your address</b>. The server checks it reaches this server, then gives it to your apps.</div>
+          <div className="guide-title">Check that it works</div>
+          {view.tunnel.tokenSet && view.tunnel.state !== 'connected' && (
+            <div className="guide-text">First wait until the status at the top of this box says <b>Connected</b>.</div>
+          )}
+          <div className="guide-text">
+            Type your address in <b>Your address</b> below and select <b>Check and use</b>. The server calls itself through the internet to make sure it's really reachable. A new address can take a minute to start working, so if the check fails right after saving in Cloudflare, try again shortly.
+          </div>
+          <div className="guide-text">When it says <b>It works</b>, your apps get the address automatically. In Halo, sign in with the address it shows, ending in <b>/halo</b>.</div>
+          {!view.outsideUrl && (
+            <div><button type="button" className="btn small" onClick={() => document.getElementById('outside-address')?.focus()}>Go to Your address</button></div>
+          )}
         </li>
       </ol>
     </section>
