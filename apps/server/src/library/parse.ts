@@ -1,6 +1,14 @@
 import path from 'node:path'
 
 export const VIDEO_EXTENSIONS = new Set(['.mkv', '.mp4', '.m4v', '.avi', '.mov', '.webm', '.ts', '.m2ts', '.wmv', '.mpg', '.mpeg', '.flv'])
+/** Smallest .ts file taken as video (an MPEG transport stream); smaller ones are almost always TypeScript source. */
+export const MIN_TS_BYTES = 1024 * 1024
+
+/** Whether a file with a video extension really is one: `.ts` is shared with TypeScript, so small ones are skipped. */
+export function isVideoSize(ext: string, size: number): boolean {
+  return ext !== '.ts' || size >= MIN_TS_BYTES
+}
+
 export const SUBTITLE_EXTENSIONS = new Set(['.srt', '.vtt', '.ass', '.ssa'])
 
 /** Release tags that end a title in scene-style names. */

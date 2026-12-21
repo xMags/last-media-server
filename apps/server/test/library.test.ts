@@ -2,9 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
-import { mediaFiles, subtitles, titles } from '../src/db/schema.js'
+import { libraries, mediaFiles, subtitles, titles } from '../src/db/schema.js'
 import { linkToken } from '../src/media/signing.js'
-import { setupLibraries } from './fixtures.js'
+import { setupLibraries, writeFile } from './fixtures.js'
 import { makeServer } from './helpers.js'
 describe('library scan', () => {
   it('finds, matches and reports files', async () => {
@@ -44,6 +44,17 @@ describe('library scan', () => {
     lib = (await (await s.request('/api/libraries', { cookie })).json())[0]
     expect(lib.files).toBe(1)
     expect(lib.lastScanError).toMatch(/Folder missing/)
+  })
+
+  it('skips small .ts files as source code and keeps transport-stream video', async () => {
+    const { s, root, movies } = await setupLibraries()
+    writeFile(root, 'movies/src/index.ts', 2000)
+    writeFile(root, 'movies/Recording (2021).ts', 1024 * 1024)
+    s.deps.scanner.enqueue(s.deps.db.select().from(libraries).all().find((l) => l.publicId === movies.id)!.id)
+    await s.deps.scanner.whenIdle()
+    const paths = s.deps.db.select({ p: mediaFiles.path }).from(mediaFiles).all().map((r) => r.p)
+    expect(paths.some((p) => p.endsWith('Recording (2021).ts'))).toBe(true)
+    expect(paths.some((p) => p.endsWith('index.ts'))).toBe(false)
   })
 
   it('fixes a match by hand and keeps it on rescan', async () => {

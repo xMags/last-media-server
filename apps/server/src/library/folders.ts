@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { ApiError } from '../http/errors.js'
+import { isVideoSize } from './parse.js'
 
 /**
  * Resolves `input` (absolute, or relative to the media root) to a real folder
@@ -58,8 +59,6 @@ export interface FolderSummary {
 }
 
 const EPISODE_NAME = /\bs\d{1,2}[\s._-]?e\d{1,3}|\b\d{1,2}x\d{2,3}\b/i
-/** Smallest .ts file counted as video (MPEG transport stream); smaller ones are usually TypeScript. */
-const MIN_TS_BYTES = 1024 * 1024
 /** Entries looked at per folder before counting stops, so a huge share can't stall the picker. */
 const SUMMARY_ENTRIES = 4000
 
@@ -99,8 +98,7 @@ export async function summarizeFolder(dir: string, deadline: number, videoExt: S
       if (!isVideo && !audioExt.has(ext)) continue
       const st = await fs.stat(path.join(current, entry.name)).catch(() => null)
       if (!st) continue
-      // .ts is also TypeScript source: a small one is code, not a video stream.
-      if (ext === '.ts' && st.size < MIN_TS_BYTES) continue
+      if (isVideo && !isVideoSize(ext, st.size)) continue
       out.bytes += st.size
       if (isVideo) {
         out.videos++

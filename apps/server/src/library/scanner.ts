@@ -12,6 +12,7 @@ import type { MetaDetail, MetadataProvider } from '../metadata/provider.js'
 import {
   SUBTITLE_EXTENSIONS,
   VIDEO_EXTENSIONS,
+  isVideoSize,
   matchKey,
   normalizeTitle,
   parseEpisode,
@@ -190,11 +191,13 @@ export class Scanner {
     log.info('Scan finished', { library: lib.name, missingFolders: missing.length })
   }
 
-  /** Adds or updates one video file. Returns its row id, or null if it vanished mid-scan. */
+  /** Adds or updates one video file. Returns its row id, or null if it vanished mid-scan or isn't a video. */
   private async scanVideo(lib: LibraryRow, folderRoot: string, file: string, gen: number): Promise<number | null> {
     const { db } = this.deps
     const st = await fs.stat(file).catch(() => null)
     if (!st) return null
+    // Skipped files are never marked seen, so one added by an older scan is removed.
+    if (!isVideoSize(path.extname(file).toLowerCase(), st.size)) return null
     const existing = db.select().from(mediaFiles).where(eq(mediaFiles.path, file)).get()
     const unchanged = existing && existing.libraryId === lib.id && existing.size === st.size && existing.mtimeMs === Math.floor(st.mtimeMs)
     if (unchanged) {
