@@ -75,11 +75,47 @@ describe('library scan', () => {
     expect((await res.json()).code).toBe('outside_media')
   })
 
-  it('browses folders inside the media root', async () => {
-    const { s, cookie } = await setupLibraries()
+  it('browses folders inside the media root, with what each holds and which library has it', async () => {
+    const { s, cookie, root, movies } = await setupLibraries()
+    fs.mkdirSync(path.join(root, 'Windows'))
+    fs.mkdirSync(path.join(root, 'loose'))
+    fs.writeFileSync(path.join(root, 'loose', 'Show.S01E01.mkv'), 'x'.repeat(10))
+    fs.writeFileSync(path.join(root, 'loose', 'Show.S01E02.mkv'), 'x'.repeat(10))
+    fs.writeFileSync(path.join(root, 'loose', 'song.flac'), 'x'.repeat(5))
+    // TypeScript source shares the .ts extension with MPEG-TS video; small ones aren't counted.
+    fs.writeFileSync(path.join(root, 'loose', 'index.ts'), 'export {}')
+    fs.mkdirSync(path.join(root, 'dev'))
     const res = await (await s.request('/api/browse', { cookie })).json()
-    expect(res.folders.map((f: { name: string }) => f.name)).toEqual(['movies', 'tv'])
+    // System folders are hidden from the picker.
+    expect(res.folders.map((f: { name: string }) => f.name)).toEqual(['dev', 'loose', 'movies', 'tv'])
     expect(res.parent).toBeNull()
+    expect(res.crumbs).toEqual([{ name: 'Media', path: res.root }])
+    const [, loose, mov, tv] = res.folders
+    expect(loose).toMatchObject({ videos: 2, episodes: 2, audio: 1, bytes: 25, complete: true, hasFolders: false, library: null, holds: [] })
+    expect(mov).toMatchObject({ videos: 2, hasFolders: true, library: { id: movies.id, name: 'Films' } })
+    expect(tv.library.name).toBe('TV Shows')
+    expect(res.here.holds.sort()).toEqual([movies.id, tv.library.id].sort())
+
+    const inside = await (await s.request(`/api/browse?path=${encodeURIComponent(mov.path)}`, { cookie })).json()
+    expect(inside.crumbs.map((c: { name: string }) => c.name)).toEqual(['Media', 'movies'])
+    expect(inside.here.library.name).toBe('Films')
+  })
+
+  it('refuses a folder that overlaps another library, and nested picks', async () => {
+    const { s, cookie, root } = await setupLibraries()
+    const same = await s.request('/api/libraries', { body: { name: 'Again', kind: 'movies', folders: ['movies'] }, cookie })
+    expect(same.status).toBe(409)
+    expect((await same.json()).code).toBe('folder_in_use')
+    const above = await s.request('/api/libraries', { body: { name: 'All', kind: 'movies', folders: ['.'] }, cookie })
+    expect(above.status).toBe(409)
+    fs.mkdirSync(path.join(root, 'other', 'inner'), { recursive: true })
+    const nested = await s.request('/api/libraries', { body: { name: 'Nest', kind: 'movies', folders: ['other', 'other/inner'] }, cookie })
+    expect((await nested.json()).code).toBe('folder_nested')
+    // A library may keep and re-save its own folders.
+    const [films] = await (await s.request('/api/libraries', { cookie })).json()
+    const kept = await s.request(`/api/libraries/${films.id}`, { method: 'PATCH', body: { folders: films.folders }, cookie })
+    expect(kept.status).toBe(200)
+    await s.deps.scanner.whenIdle()
   })
 })
 

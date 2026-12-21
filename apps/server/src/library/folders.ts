@@ -24,10 +24,96 @@ export async function resolveMediaFolder(mediaRoot: string, input: string): Prom
   return real
 }
 
+/**
+ * System and app folders that never hold a library, hidden from the folder
+ * picker so a whole mounted drive stays easy to browse. Lower case.
+ */
+const SYSTEM_DIRS = new Set([
+  'windows', 'program files', 'program files (x86)', 'programdata', 'appdata', 'perflogs', 'recovery',
+  'system volume information', 'documents and settings', 'config.msi', 'msocache', 'node_modules', 'lost+found',
+])
+
+/** Whether the picker shows this folder: not hidden, not NAS housekeeping, not a system folder. */
+export function isBrowsable(name: string): boolean {
+  if (/^[.@#$~]/.test(name)) return false
+  return !SYSTEM_DIRS.has(name.toLowerCase())
+}
+
 export async function listSubfolders(dir: string): Promise<string[]> {
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
   return entries
-    .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('@') && !e.name.startsWith('#'))
+    .filter((e) => e.isDirectory() && isBrowsable(e.name))
     .map((e) => e.name)
-    .sort((a, b) => a.localeCompare(b))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+}
+
+export interface FolderSummary {
+  videos: number
+  audio: number
+  /** Videos named like episodes (S01E02, 1x02), which suggests a TV library. */
+  episodes: number
+  bytes: number
+  /** False when counting stopped early (a very large folder); the numbers are then a lower bound. */
+  complete: boolean
+}
+
+const EPISODE_NAME = /\bs\d{1,2}[\s._-]?e\d{1,3}|\b\d{1,2}x\d{2,3}\b/i
+/** Smallest .ts file counted as video (MPEG transport stream); smaller ones are usually TypeScript. */
+const MIN_TS_BYTES = 1024 * 1024
+/** Entries looked at per folder before counting stops, so a huge share can't stall the picker. */
+const SUMMARY_ENTRIES = 4000
+
+/**
+ * Counts the media under a folder (its sub-folders too), for the picker.
+ * Stops after a fixed number of entries or at the deadline; symlinked
+ * folders are not followed.
+ */
+export async function summarizeFolder(dir: string, deadline: number, videoExt: Set<string>, audioExt: Set<string>): Promise<FolderSummary> {
+  const out: FolderSummary = { videos: 0, audio: 0, episodes: 0, bytes: 0, complete: true }
+  const stack = [dir]
+  let seen = 0
+  while (stack.length) {
+    if (seen >= SUMMARY_ENTRIES || Date.now() > deadline) {
+      out.complete = false
+      break
+    }
+    const current = stack.pop()!
+    let handle
+    try {
+      handle = await fs.opendir(current)
+    } catch {
+      continue
+    }
+    for await (const entry of handle) {
+      if (++seen >= SUMMARY_ENTRIES || Date.now() > deadline) {
+        out.complete = false
+        break
+      }
+      if (entry.isDirectory()) {
+        if (isBrowsable(entry.name)) stack.push(path.join(current, entry.name))
+        continue
+      }
+      if (!entry.isFile() || entry.name.startsWith('.')) continue
+      const ext = path.extname(entry.name).toLowerCase()
+      const isVideo = videoExt.has(ext)
+      if (!isVideo && !audioExt.has(ext)) continue
+      const st = await fs.stat(path.join(current, entry.name)).catch(() => null)
+      if (!st) continue
+      // .ts is also TypeScript source: a small one is code, not a video stream.
+      if (ext === '.ts' && st.size < MIN_TS_BYTES) continue
+      out.bytes += st.size
+      if (isVideo) {
+        out.videos++
+        if (EPISODE_NAME.test(entry.name)) out.episodes++
+      } else out.audio++
+    }
+    // Breaking out of `for await` closes the handle; a finished loop closes it too.
+  }
+  return out
+}
+
+/** True when `inner` is `outer` or a folder inside it. */
+export function isWithin(outer: string, inner: string): boolean {
+  const rel = path.relative(outer, inner)
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
 }

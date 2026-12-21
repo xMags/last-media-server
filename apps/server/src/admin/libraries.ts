@@ -7,7 +7,9 @@ import type { AppDeps, AppEnv } from '../context.js'
 import { LIBRARY_KINDS, albums, libraries, libraryFolders, mediaFiles, titles } from '../db/schema.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
-import { listSubfolders, resolveMediaFolder } from '../library/folders.js'
+import { type FolderSummary, isWithin, listSubfolders, resolveMediaFolder, summarizeFolder } from '../library/folders.js'
+import { AUDIO_EXTENSIONS } from '../library/music.js'
+import { VIDEO_EXTENSIONS } from '../library/parse.js'
 import { requireOwner } from './middleware.js'
 
 const Folders = z.array(z.string().min(1).max(1024)).min(1).max(20)
@@ -36,7 +38,27 @@ export function libraryRoutes(deps: AppDeps) {
     return lib
   }
 
-  const resolveAll = async (input: string[]) => [...new Set(await Promise.all(input.map((f) => resolveMediaFolder(deps.env.mediaRoot, f))))]
+  /**
+   * Resolves the folders and refuses one that is, holds, or sits inside a
+   * folder of another library: its files would be scanned twice.
+   */
+  const resolveAll = async (input: string[], exceptLibraryId?: number) => {
+    const folders = [...new Set(await Promise.all(input.map((f) => resolveMediaFolder(deps.env.mediaRoot, f))))]
+    const others = db
+      .select({ path: libraryFolders.path, libraryId: libraryFolders.libraryId, name: libraries.name })
+      .from(libraryFolders)
+      .innerJoin(libraries, eq(libraries.id, libraryFolders.libraryId))
+      .all()
+      .filter((o) => o.libraryId !== exceptLibraryId)
+    for (const f of folders) {
+      const clash = others.find((o) => isWithin(o.path, f) || isWithin(f, o.path))
+      if (clash) throw new ApiError(409, 'folder_in_use', `${path.basename(f)} overlaps a folder of ${clash.name}.`)
+    }
+    for (const f of folders) {
+      if (folders.some((g) => g !== f && isWithin(g, f))) throw new ApiError(400, 'folder_nested', `${path.basename(f)} is inside another folder you picked.`)
+    }
+    return folders
+  }
 
   const toDto = (lib: LibraryRow) => {
     const folders = db.select({ path: libraryFolders.path }).from(libraryFolders).where(eq(libraryFolders.libraryId, lib.id)).all()
@@ -88,7 +110,7 @@ export function libraryRoutes(deps: AppDeps) {
   app.patch('/:id', async (c) => {
     const body = await readJson(c, UpdateBody)
     const lib = find(c.req.param('id'))
-    const folders = body.folders ? await resolveAll(body.folders) : null
+    const folders = body.folders ? await resolveAll(body.folders, lib.id) : null
     db.transaction((tx) => {
       if (body.name) tx.update(libraries).set({ name: body.name }).where(eq(libraries.id, lib.id)).run()
       if (folders) {
@@ -127,19 +149,76 @@ export function libraryRoutes(deps: AppDeps) {
   return app
 }
 
-/** Folder picker for the setup wizard and the Add library dialog. */
+/** How long the picker waits for folder counts before showing what it has. */
+const SUMMARY_BUDGET_MS = 2500
+const SUMMARY_TTL_MS = 60_000
+
+/** Folder picker for the Add and Edit library dialogs. */
 export function browseRoutes(deps: AppDeps) {
   const app = new Hono<AppEnv>()
   app.use('*', requireOwner(deps))
+  // Recent counts, so going back and forth in the picker doesn't walk the same folders again.
+  const cache = new Map<string, { at: number; summary: FolderSummary }>()
+  const summary = async (dir: string, deadline: number): Promise<FolderSummary> => {
+    const hit = cache.get(dir)
+    if (hit && Date.now() - hit.at < SUMMARY_TTL_MS) return hit.summary
+    const s = await summarizeFolder(dir, deadline, VIDEO_EXTENSIONS, AUDIO_EXTENSIONS)
+    if (s.complete) {
+      if (cache.size > 500) cache.delete(cache.keys().next().value!)
+      cache.set(dir, { at: Date.now(), summary: s })
+    }
+    return s
+  }
+
   app.get('/', async (c) => {
     const root = await resolveMediaFolder(deps.env.mediaRoot, '.')
     const dir = await resolveMediaFolder(deps.env.mediaRoot, c.req.query('path') || '.')
     const names = await listSubfolders(dir)
+    const owners = deps.db
+      .select({ path: libraryFolders.path, id: libraries.publicId, name: libraries.name })
+      .from(libraryFolders)
+      .innerJoin(libraries, eq(libraries.id, libraryFolders.libraryId))
+      .all()
+    /** The library a folder already belongs to (it, or a folder above it, is one of its folders). */
+    const libraryOf = (p: string) => {
+      const o = owners.find((x) => isWithin(x.path, p))
+      return o ? { id: o.id, name: o.name } : null
+    }
+    /** Libraries with a folder inside this one: picking it would scan their files twice. */
+    const holds = (p: string) => [...new Set(owners.filter((o) => o.path !== p && isWithin(p, o.path)).map((o) => o.id))]
+
+    const deadline = Date.now() + SUMMARY_BUDGET_MS
+    const folders = names.map((name) => ({ name, path: path.join(dir, name) }))
+    // A few at a time: network shares answer slowly to many parallel reads.
+    const summaries: FolderSummary[] = new Array(folders.length)
+    let next = 0
+    const worker = async () => {
+      while (next < folders.length) {
+        const i = next++
+        summaries[i] = await summary(folders[i]!.path, deadline)
+      }
+    }
+    const [here] = await Promise.all([summary(dir, deadline), ...Array.from({ length: 4 }, worker)])
+    const hasFolders = await Promise.all(folders.map(async (f) => (await listSubfolders(f.path)).length > 0))
+
+    const crumbs: Array<{ name: string; path: string }> = []
+    for (let p = dir; ; p = path.dirname(p)) {
+      crumbs.unshift({ name: p === root ? 'Media' : path.basename(p), path: p })
+      if (p === root || path.dirname(p) === p) break
+    }
     return c.json({
       root,
       path: dir,
       parent: dir === root ? null : path.dirname(dir),
-      folders: names.map((name) => ({ name, path: path.join(dir, name) })),
+      crumbs,
+      here: { ...here, library: libraryOf(dir), holds: holds(dir) },
+      folders: folders.map((f, i) => ({
+        ...f,
+        ...summaries[i]!,
+        hasFolders: hasFolders[i]!,
+        library: libraryOf(f.path),
+        holds: holds(f.path),
+      })),
     })
   })
   return app
