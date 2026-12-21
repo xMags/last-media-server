@@ -63,7 +63,9 @@ Open **Outside access** in the console and pick one:
   server runs the tunnel itself; nothing else to install.
 - **Your own reverse proxy**: for a home with a public IP address. Point a DNS
   record at your home, forward ports 80 and 443, and add the Caddy or Nginx
-  configuration the console fills in for your domain.
+  configuration the console fills in for your domain. Don't forward port 4810
+  itself: the server trusts what a proxy on your home network says about each
+  visitor, so it should only be reachable through the proxy.
 
 Either way, the console checks that the address really reaches this server
 before handing it to your apps. Switching between the two pauses the other

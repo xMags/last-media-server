@@ -285,9 +285,10 @@ function ProxySteps({ view, address, setAddress, onChanged, showCheck }: GuidePr
       </li>
       <li>
         <div className="guide-title">Open ports 80 and 443</div>
-        <div className="guide-text">In your router's <b>Port forwarding</b> settings, send TCP ports 80 and 443 to the computer that runs your proxy.</div>
+        <div className="guide-text">In your router's <b>Port forwarding</b> settings, send TCP ports 80 and 443 to the computer that runs your proxy. Don't forward port {view.port} itself: the server should only be reached through the proxy.</div>
         <More>
           <li>Port 80 lets the proxy get its HTTPS certificate; 443 is what your apps use.</li>
+          <li>The server believes what your proxy says about each visitor's address, as long as the request comes from your home network. Reached directly from the internet, it couldn't tell a visitor from the proxy.</li>
           <li>If your router's internet address differs from your public IP, your provider shares it between homes and ports can't be opened. Use the Cloudflare Tunnel instead.</li>
         </More>
       </li>
