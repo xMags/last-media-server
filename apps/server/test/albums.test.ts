@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { TagReader } from '../src/library/music.js'
+import { mainArtist, type TagReader } from '../src/library/music.js'
 import { releaseType } from '../src/music/releaseType.js'
 import { writeFile } from './fixtures.js'
 import { makeServer } from './helpers.js'
@@ -18,12 +18,21 @@ async function library(files: Record<string, Tags>) {
     const tags = byPath.get(path.relative(path.join(root, 'music'), file).split(path.sep).join('/'))
     return tags ? ({ common: tags, format: { duration: 60 } } as never) : null
   }
-  const s = makeServer({ tagReader })
+  let clock = Date.parse('2026-12-01T12:00:00Z')
+  const s = makeServer({ tagReader, now: () => new Date((clock += 1000)) })
   root = s.deps.env.mediaRoot
   for (const name of byPath.keys()) writeFile(root, `music/${name}`, 100)
   const cookie = await s.claim()
   const lib = await (await s.request('/api/libraries', { body: { name: 'Music', kind: 'music', folders: ['music'] }, cookie })).json()
   await s.deps.scanner.whenIdle()
+  /** Files every song again from other tags, as after an update that reads them anew. */
+  const retag = async (tags: Record<string, Tags>) => {
+    for (const [name, t] of Object.entries(tags)) {
+      byPath.set(name, t)
+      writeFile(root, `music/${name}`, 200)
+    }
+    await rescan()
+  }
   const { access_token } = await (await s.request('/v1/auth/password', { body: { name: 'Dev', password: 'correct horse' } })).json()
   const get = async (p: string) => (await s.request(`/v1${p}`, { headers: { authorization: `Bearer ${access_token}` } })).json()
   const shelf = async (id: string): Promise<Item[]> => (await get(`/music/catalog/shelves/${id}?limit=100`)).items
@@ -31,7 +40,7 @@ async function library(files: Record<string, Tags>) {
     await s.request(`/api/libraries/${lib.id}/scan`, { method: 'POST', body: {}, cookie })
     await s.deps.scanner.whenIdle()
   }
-  return { get, rescan, albums: () => shelf('recently-added'), artists: () => shelf('artists'), remove: (name: string) => fs.rmSync(path.join(root, 'music', name)) }
+  return { get, rescan, retag, albums: () => shelf('recently-added'), artists: () => shelf('artists'), remove: (name: string) => fs.rmSync(path.join(root, 'music', name)) }
 }
 
 const summary = (albums: Item[]) => albums.map((a) => `${a.title} / ${a.artistName} / ${a.trackCount}`).sort()
@@ -49,7 +58,7 @@ describe('albums without an album artist', () => {
     expect((await get(`/music/catalog/albums/${film!.catalogId}`)).tracks.map((t: { title: string }) => t.title)).toEqual(['One', 'Three', 'Two'])
 
     const singers = await artists()
-    expect(singers.map((a) => a.title).sort()).toEqual(['Jayashri', 'Kailash', 'Neeti, Kaala'])
+    expect(singers.map((a) => a.title).sort()).toEqual(['Jayashri', 'Kailash', 'Neeti'])
     const kailash = await get(`/music/catalog/artists/${singers.find((a) => a.title === 'Kailash')!.catalogId}`)
     expect(kailash.albums.map((a: Item) => a.catalogId)).toEqual([film!.catalogId])
     expect(kailash.topSongs.map((t: { title: string }) => t.title)).toEqual(['One'])
@@ -100,6 +109,51 @@ describe('albums without an album artist', () => {
     await rescan()
     expect(summary(await albums())).toEqual(['Pair / A / 1'])
     expect((await artists()).map((a) => a.title)).toEqual(['A'])
+  })
+})
+
+describe('date added', () => {
+  it('stays when an album is filed under another artist', async () => {
+    const { albums, retag } = await library({
+      'a.mp3': { title: 'One', artist: 'A', album: 'Older' },
+      'b.mp3': { title: 'Two', artist: 'B', album: 'Newer' },
+    })
+    expect((await albums()).map((a) => a.title)).toEqual(['Newer', 'Older'])
+    await retag({ 'a.mp3': { title: 'One', artist: 'C', album: 'Older' } })
+    expect(summary(await albums())).toEqual(['Newer / B / 1', 'Older / C / 1'])
+    expect((await albums()).map((a) => a.title)).toEqual(['Newer', 'Older'])
+  })
+})
+
+describe('main artist', () => {
+  it('reads the first name of a credit, and leaves names with their own comma or "&" whole', () => {
+    const cases: Record<string, string> = {
+      'A.R. Rahman, Shreya Ghoshal & Kumar Vishwas': 'A.R. Rahman',
+      'Aditi Paul, Deepu, Manoj Muntashir': 'Aditi Paul',
+      'One; Two': 'One',
+      'Main feat. Guest': 'Main',
+      'Main (ft. Guest)': 'Main',
+      'Simon & Garfunkel': 'Simon & Garfunkel',
+      'Tyler, The Creator': 'Tyler, The Creator',
+      'Tyler, The Creator, Guest': 'Tyler, The Creator',
+      'Earth, Wind & Fire': 'Earth, Wind & Fire',
+      'Daft Punk': 'Daft Punk',
+      'AC/DC': 'AC/DC',
+      'Left Feature': 'Left Feature',
+    }
+    for (const [credit, main] of Object.entries(cases)) expect(mainArtist(credit)).toBe(main)
+  })
+
+  it('is the only artist sent, while guests still find the song', async () => {
+    const { get, artists, albums } = await library({
+      'a.mp3': { title: 'One', artist: 'Main, Guest & Other', album: 'First' },
+      'b.mp3': { title: 'Two', artist: 'Main', album: 'Second' },
+    })
+    expect((await artists()).map((a) => a.title)).toEqual(['Main'])
+    expect((await albums()).map((a) => a.artistName)).toEqual(['Main', 'Main'])
+    const found = await get('/music/search/all?q=guest')
+    expect(found.songs.map((t: { title: string; artist: string }) => [t.title, t.artist])).toEqual([['One', 'Main']])
+    expect((await get('/music/catalog/artists/resolve?name=Main%2C%20Guest%20%26%20Other')).artist).toMatchObject({ title: 'Main' })
   })
 })
 

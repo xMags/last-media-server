@@ -27,6 +27,22 @@ export function nameKey(name: string): string {
   return name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim()
 }
 
+/** Names with a comma of their own, by nameKey. */
+const COMMA_NAMES = ['earth, wind & fire', 'crosby, stills', 'emerson, lake & palmer', 'blood, sweat & tears', 'peter, paul']
+
+/**
+ * The main artist of a credit: "A.R. Rahman, Shreya Ghoshal & Kumar Vishwas" and
+ * "A.R. Rahman feat. X" → "A.R. Rahman". "&" alone does not split, as it is as
+ * often one act ("Simon & Garfunkel"), and neither does "Tyler, The Creator".
+ */
+export function mainArtist(credit: string): string {
+  const lead = credit.split(/\s*[([]?\s*\b(?:feat|ft|featuring)\b\.?\s/i)[0]!
+  const semi = lead.split(';')[0]!
+  const key = nameKey(semi)
+  const first = COMMA_NAMES.some((n) => key.startsWith(n)) ? semi : semi.split(/,\s+(?!the\s)/i)[0]!
+  return first.trim() || credit
+}
+
 /** "01 - Song.flac", "1-02. Song.mp3" → "Song", for files with no title tag. */
 export function titleFromFile(file: string): string {
   const base = path.parse(file).name
@@ -36,6 +52,8 @@ export function titleFromFile(file: string): string {
 export interface TrackTags {
   title: string
   artist: string
+  /** Everyone credited, when that is more than `artist`. */
+  artistCredit: string | null
   albumArtist: string
   /** An album is tagged but its album artist is not: `albumArtist` is only the song's own artist. */
   albumArtistGuessed: boolean
@@ -63,12 +81,16 @@ const positive = (n: number | null | undefined) => (typeof n === 'number' && Num
 export function tagsFrom(meta: Pick<IAudioMetadata, 'common' | 'format'> | null, file: string): TrackTags {
   const c = meta?.common
   const f = meta?.format
-  const artist = clean(c?.artist) ?? clean(c?.artists?.[0]) ?? UNKNOWN_ARTIST
-  const albumArtist = clean(c?.albumArtist) ?? (c?.compilation ? VARIOUS_ARTISTS : artist)
+  const several = c?.artists && c.artists.length > 1 ? clean(c.artists.join(', ')) : null
+  const credit = several ?? clean(c?.artist) ?? clean(c?.artists?.[0]) ?? UNKNOWN_ARTIST
+  const artist = mainArtist((several && clean(c?.artists?.[0])) || credit)
+  const taggedAlbumArtist = clean(c?.albumArtist)
+  const albumArtist = (taggedAlbumArtist && mainArtist(taggedAlbumArtist)) ?? (c?.compilation ? VARIOUS_ARTISTS : artist)
   const year = positive(c?.year)
   return {
     title: clean(c?.title) ?? titleFromFile(file),
     artist,
+    artistCredit: credit === artist ? null : credit,
     albumArtist,
     albumArtistGuessed: !!clean(c?.album) && !clean(c?.albumArtist) && !c?.compilation,
     album: clean(c?.album) ?? path.basename(path.dirname(file)),
@@ -195,7 +217,7 @@ export class MusicScanner implements KindScanner {
     return db.transaction((tx) => {
       const artistId = this.artistId(tx, lib.id, tags.artist)
       const albumArtistId = tags.albumArtist === tags.artist ? artistId : this.artistId(tx, lib.id, tags.albumArtist)
-      const albumId = this.albumId(tx, lib.id, albumArtistId, tags)
+      const albumId = this.albumId(tx, lib.id, albumArtistId, tags, '', existing?.addedAt)
       const fileValues = { libraryId: lib.id, size: st.size, mtimeMs: Math.floor(st.mtimeMs), status: 'matched' as const, problem: null, seenAt: gen }
       const fileId = existing
         ? (tx.update(mediaFiles).set({ ...fileValues, status: existing.status === 'ignored' ? 'ignored' : 'matched' }).where(eq(mediaFiles.id, existing.id)).run(), existing.id)
@@ -228,7 +250,7 @@ export class MusicScanner implements KindScanner {
   ): number {
     const key = nameKey(tags.album)
     const found = tx
-      .select({ id: albums.id, year: albums.year, genre: albums.genre })
+      .select({ id: albums.id, year: albums.year, genre: albums.genre, addedAt: albums.addedAt })
       .from(albums)
       .where(and(eq(albums.libraryId, libraryId), eq(albums.artistId, artistId), eq(albums.nameKey, key), eq(albums.groupKey, groupKey)))
       .get()
@@ -236,6 +258,8 @@ export class MusicScanner implements KindScanner {
       if ((!found.year && tags.year) || (!found.genre && tags.genre)) {
         tx.update(albums).set({ year: found.year ?? tags.year, genre: found.genre ?? tags.genre }).where(eq(albums.id, found.id)).run()
       }
+      // An album is as old as its first song, also when songs are filed again.
+      if (addedAt < found.addedAt) tx.update(albums).set({ addedAt }).where(eq(albums.id, found.id)).run()
       return found.id
     }
     return tx

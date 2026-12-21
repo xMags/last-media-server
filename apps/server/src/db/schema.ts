@@ -290,11 +290,13 @@ export const tracks = sqliteTable(
     albumId: integer('album_id')
       .notNull()
       .references(() => albums.id, { onDelete: 'cascade' }),
-    /** The track's own artist (may differ from the album artist on compilations). */
+    /** The track's main artist (may differ from the album artist on compilations). */
     artistId: integer('artist_id')
       .notNull()
       .references(() => artists.id, { onDelete: 'cascade' }),
     title: text('title').notNull(),
+    /** Everyone the file credits, when that is more than the main artist: guests are found by search. */
+    artistCredit: text('artist_credit'),
     /** The file names an album but no album artist, so its album artist is worked out from the songs beside it. */
     albumArtistGuessed: integer('album_artist_guessed', { mode: 'boolean' }).notNull().default(false),
     trackNo: integer('track_no'),

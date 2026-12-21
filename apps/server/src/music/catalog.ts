@@ -4,6 +4,7 @@ import { alias } from 'drizzle-orm/sqlite-core'
 import type { Db } from '../db/client.js'
 import { albums, artists, mediaFiles, tracks } from '../db/schema.js'
 import { parseLrc, type Lyrics } from '../library/lyrics.js'
+import { mainArtist } from '../library/music.js'
 import { serveFile } from '../media/range.js'
 import { sniffImage } from '../metadata/artwork.js'
 import { likePattern } from '../surfaces/common.js'
@@ -77,10 +78,10 @@ export function allTracks(db: Db, libIds: number[]): TrackRow[] {
 
 export function searchTracks(db: Db, libIds: number[], q: string, limit: number, offset = 0): TrackRow[] {
   const words = q.trim().split(/\s+/).filter(Boolean).slice(0, 8)
-  // Every word must appear in the title, artist or album.
+  // Every word must appear in the title, the artists (guests too) or the album.
   const conds = words.map((w) => {
     const p = likePattern(w.slice(0, 100))
-    return or(sql`${tracks.title} LIKE ${p} ESCAPE '\\'`, sql`${artists.name} LIKE ${p} ESCAPE '\\'`, sql`${albums.name} LIKE ${p} ESCAPE '\\'`)
+    return or(sql`${tracks.title} LIKE ${p} ESCAPE '\\'`, sql`${artists.name} LIKE ${p} ESCAPE '\\'`, sql`${tracks.artistCredit} LIKE ${p} ESCAPE '\\'`, sql`${albums.name} LIKE ${p} ESCAPE '\\'`)
   })
   return trackQuery(db, and(visible(libIds), playable, ...conds))
     .orderBy(asc(artists.name), asc(albums.name), ...albumOrder)
@@ -236,8 +237,10 @@ export function artistById(db: Db, libIds: number[], publicId: string): ArtistRo
   return db.select(artistColumns).from(artists).where(and(artistVisible(libIds), eq(artists.publicId, publicId))).get()
 }
 
+/** By name, or by the main artist of a full credit ("A, B & C"). */
 export function artistByName(db: Db, libIds: number[], name: string): ArtistRow | undefined {
-  return db.select(artistColumns).from(artists).where(and(artistVisible(libIds), eq(artists.nameKey, normalisedKey(name)))).get()
+  const find = (n: string) => db.select(artistColumns).from(artists).where(and(artistVisible(libIds), eq(artists.nameKey, normalisedKey(n)))).get()
+  return find(name) ?? find(mainArtist(name))
 }
 
 /** Artists that have at least one album (see albumsOfArtist), as music apps list them. */
