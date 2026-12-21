@@ -1,5 +1,7 @@
+import { lookup as dnsLookup } from 'node:dns'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
+import { Agent, fetch as undiciFetch } from 'undici'
 
 /**
  * Requests to linked services. Every call has a deadline and a size cap, so a
@@ -62,6 +64,49 @@ function expandV6(ip: string): number[] | null {
   return all.length === 8 ? all.map((g) => parseInt(g, 16)) : null
 }
 
+type LookupCallback = (err: NodeJS.ErrnoException | null, address: unknown, family?: number) => void
+const dnsLookupAny = dnsLookup as (hostname: string, options: unknown, callback: LookupCallback) => void
+
+/**
+ * The lookup used when a socket opens, refusing private addresses. A check made
+ * before the request can be fooled by a name that answers with a public address
+ * first and a home address a moment later; this one runs on the very address
+ * about to be dialled.
+ */
+function publicOnlyLookup(hostname: string, options: unknown, callback: LookupCallback): void {
+  dnsLookupAny(hostname, options, (err, address, family) => {
+    if (err) return callback(err, address, family)
+    const list = Array.isArray(address) ? (address as Array<{ address: string }>) : [{ address: address as string }]
+    if (list.some((a) => isPrivateAddress(a.address))) {
+      return callback(Object.assign(new Error('private address refused'), { code: 'EPRIVATE' }), address, family)
+    }
+    callback(null, address, family)
+  })
+}
+
+const publicOnlyAgent = new Agent({ connect: { lookup: publicOnlyLookup as never } })
+
+/**
+ * fetch that reaches only public addresses, checked as each socket connects.
+ * Redirects are followed by hand so a hop to a literal home address (which
+ * needs no lookup) is refused too. For requests no owner chose the target of:
+ * catalogue artwork, and linked services on the internet.
+ */
+export const publicOnlyFetch: FetchLike = async (input, init) => {
+  let url = new URL(String(input instanceof Request ? input.url : input))
+  for (let hop = 0; ; hop++) {
+    const host = url.hostname.replace(/^\[|\]$/g, '')
+    if (isIP(host) && isPrivateAddress(host)) throw new LinkError('The address is on a private network.')
+    const res = (await undiciFetch(url, { ...(init as object), redirect: 'manual', dispatcher: publicOnlyAgent } as never)) as unknown as Response
+    const location = REDIRECTS.has(res.status) ? res.headers.get('location') : null
+    if (!location || init?.redirect === 'manual') return res
+    if (hop >= MAX_REDIRECTS) throw new LinkError('The service redirected too many times.')
+    await res.body?.cancel()
+    url = new URL(location, url)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new LinkError('The service redirected to an address that is not http or https.')
+  }
+}
+
 export type Resolve = (host: string) => Promise<string[]>
 const systemResolve: Resolve = async (host) => (await lookup(host, { all: true })).map((a) => a.address)
 
@@ -95,7 +140,12 @@ export interface LinkRequest {
 
 export type FetchLike = typeof fetch
 
-export async function fetchJson(url: string, req: LinkRequest = {}, doFetch: FetchLike = fetch): Promise<unknown> {
+/**
+ * `doFetch` is for tests. Without it, a service on the home network (as the owner
+ * linked it) is fetched normally, and one on the internet through publicOnlyFetch,
+ * so neither it nor a redirect can be turned towards the home network later.
+ */
+export async function fetchJson(url: string, req: LinkRequest = {}, doFetch?: FetchLike): Promise<unknown> {
   let parsed: URL
   try {
     parsed = new URL(url)
@@ -105,6 +155,7 @@ export async function fetchJson(url: string, req: LinkRequest = {}, doFetch: Fet
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new LinkError('Only http and https addresses work.')
   const maxBytes = req.maxBytes ?? 2 * 1024 * 1024
   const resolve = req.resolve ?? systemResolve
+  const send: FetchLike = doFetch ?? ((await isPrivateHost(parsed.hostname, resolve)) ? fetch : publicOnlyFetch)
   // One deadline for the whole request, redirects included.
   const signal = AbortSignal.timeout(req.timeoutMs ?? 8000)
   let res: Response
@@ -114,7 +165,7 @@ export async function fetchJson(url: string, req: LinkRequest = {}, doFetch: Fet
   let headers: Record<string, string> = { accept: 'application/json', 'user-agent': 'LastMediaServer', ...req.headers }
   for (let hop = 0; ; hop++) {
     try {
-      res = await doFetch(current, {
+      res = await send(current, {
         method,
         redirect: 'manual',
         signal,
@@ -122,6 +173,7 @@ export async function fetchJson(url: string, req: LinkRequest = {}, doFetch: Fet
         body: body !== undefined ? JSON.stringify(body) : undefined,
       })
     } catch (err) {
+      if (err instanceof LinkError) throw err
       const name = (err as Error).name
       throw new LinkError(name === 'TimeoutError' || name === 'AbortError' ? 'The service took too long to answer.' : "Couldn't reach the service.")
     }

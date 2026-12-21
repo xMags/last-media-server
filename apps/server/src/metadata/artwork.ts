@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { publicOnlyFetch } from '../links/http.js'
 import type { Logger } from '../log.js'
 
 /**
@@ -45,7 +46,8 @@ export class ArtworkCache {
   constructor(
     private readonly dir: string,
     private readonly log: Logger,
-    private readonly fetchImpl: FetchLike = fetch,
+    // Catalogue artwork is always on the internet: never let it reach the home network.
+    private readonly fetchImpl: FetchLike = publicOnlyFetch,
     private readonly now: () => number = Date.now,
   ) {}
 
