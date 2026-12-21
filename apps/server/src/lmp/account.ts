@@ -223,8 +223,9 @@ export function accountRoutes(deps: AppDeps) {
   })
 
   app.delete('/music/liked', (c) => {
-    const { user } = auth(c)
-    const id = c.req.query('id') ?? ''
+    const { user, libIds } = auth(c)
+    const sent = c.req.query('id') ?? ''
+    const id = trackById(db, libIds, sent)?.id ?? sent
     db.delete(lmpLikes).where(and(eq(lmpLikes.userId, user.id), eq(lmpLikes.trackId, id))).run()
     return c.json({ ok: true })
   })

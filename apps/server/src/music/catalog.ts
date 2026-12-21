@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises'
-import { type SQL, and, asc, count, desc, eq, inArray, like, or, sql } from 'drizzle-orm'
+import { type SQL, and, asc, count, desc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/sqlite-core'
 import type { Db } from '../db/client.js'
 import { albums, artists, mediaFiles, tracks } from '../db/schema.js'
@@ -19,6 +19,7 @@ const albumArtist = alias(artists, 'album_artist')
 
 const trackColumns = {
   rowId: tracks.id,
+  copyOf: tracks.copyOf,
   id: mediaFiles.publicId,
   path: mediaFiles.path,
   size: mediaFiles.size,
@@ -51,6 +52,8 @@ export type TrackRow = NonNullable<ReturnType<ReturnType<typeof trackQuery>['get
 
 const visible = (libIds: number[]) => (libIds.length ? inArray(tracks.libraryId, libIds) : sql`0`)
 const playable = sql`${mediaFiles.status} != 'ignored'`
+/** What lists show: playable songs, each once however many copies of its file there are. */
+const listed = and(playable, isNull(tracks.copyOf))
 
 function trackQuery(db: Db, where: SQL | undefined) {
   return db
@@ -66,12 +69,15 @@ function trackQuery(db: Db, where: SQL | undefined) {
 const albumOrder = [asc(tracks.discNo), asc(tracks.trackNo), asc(tracks.title)]
 
 export function trackById(db: Db, libIds: number[], publicId: string): TrackRow | undefined {
-  return trackQuery(db, and(visible(libIds), playable, eq(mediaFiles.publicId, publicId))).get() as TrackRow | undefined
+  const find = (id: string) => trackQuery(db, and(visible(libIds), playable, eq(mediaFiles.publicId, id))).get() as TrackRow | undefined
+  const track = find(publicId)
+  // An app may still hold the id of a copy that lists no longer show.
+  return track?.copyOf ? find(track.copyOf) ?? track : track
 }
 
 /** Every song the caller may see, by artist, album and track order. */
 export function allTracks(db: Db, libIds: number[]): TrackRow[] {
-  return trackQuery(db, and(visible(libIds), playable))
+  return trackQuery(db, and(visible(libIds), listed))
     .orderBy(asc(artists.name), asc(albums.name), ...albumOrder)
     .all() as TrackRow[]
 }
@@ -83,7 +89,7 @@ export function searchTracks(db: Db, libIds: number[], q: string, limit: number,
     const p = likePattern(w.slice(0, 100))
     return or(sql`${tracks.title} LIKE ${p} ESCAPE '\\'`, sql`${artists.name} LIKE ${p} ESCAPE '\\'`, sql`${tracks.artistCredit} LIKE ${p} ESCAPE '\\'`, sql`${albums.name} LIKE ${p} ESCAPE '\\'`)
   })
-  return trackQuery(db, and(visible(libIds), playable, ...conds))
+  return trackQuery(db, and(visible(libIds), listed, ...conds))
     .orderBy(asc(artists.name), asc(albums.name), ...albumOrder)
     .limit(limit)
     .offset(offset)
@@ -91,18 +97,18 @@ export function searchTracks(db: Db, libIds: number[], q: string, limit: number,
 }
 
 export function tracksOfAlbum(db: Db, libIds: number[], albumPublicId: string): TrackRow[] {
-  return trackQuery(db, and(visible(libIds), playable, eq(albums.publicId, albumPublicId))).orderBy(...albumOrder).all() as TrackRow[]
+  return trackQuery(db, and(visible(libIds), listed, eq(albums.publicId, albumPublicId))).orderBy(...albumOrder).all() as TrackRow[]
 }
 
 export function tracksOfArtist(db: Db, libIds: number[], artistPublicId: string, limit: number): TrackRow[] {
-  return trackQuery(db, and(visible(libIds), playable, or(eq(artists.publicId, artistPublicId), eq(albumArtist.publicId, artistPublicId))))
+  return trackQuery(db, and(visible(libIds), listed, or(eq(artists.publicId, artistPublicId), eq(albumArtist.publicId, artistPublicId))))
     .orderBy(desc(albums.year), asc(albums.name), ...albumOrder)
     .limit(limit)
     .all() as TrackRow[]
 }
 
 export function randomTracks(db: Db, libIds: number[], limit: number, filter?: { genre?: string; fromYear?: number; toYear?: number; excludeId?: string }): TrackRow[] {
-  const conds: Array<SQL | undefined> = [visible(libIds), playable]
+  const conds: Array<SQL | undefined> = [visible(libIds), listed]
   if (filter?.genre) conds.push(eq(tracks.genre, filter.genre))
   if (filter?.fromYear) conds.push(sql`${tracks.year} >= ${filter.fromYear}`)
   if (filter?.toYear) conds.push(sql`${tracks.year} <= ${filter.toYear}`)
@@ -111,7 +117,7 @@ export function randomTracks(db: Db, libIds: number[], limit: number, filter?: {
 }
 
 export function tracksByGenre(db: Db, libIds: number[], genre: string, limit: number, offset: number): TrackRow[] {
-  return trackQuery(db, and(visible(libIds), playable, eq(tracks.genre, genre)))
+  return trackQuery(db, and(visible(libIds), listed, eq(tracks.genre, genre)))
     .orderBy(asc(artists.name), asc(albums.name), ...albumOrder)
     .limit(limit)
     .offset(offset)
@@ -144,9 +150,9 @@ const albumColumns = {
   hasCover: sql<number>`(${albums.coverPath} is not null or ${albums.coverTrackId} is not null)`,
   artistId: artists.publicId,
   artistName: artists.name,
-  trackCount: sql<number>`(select count(*) from ${tracks} where ${tracks.albumId} = ${albums.id})`,
-  onlyTitle: sql<string | null>`(select case when count(distinct ${tracks.title}) = 1 then min(${tracks.title}) end from ${tracks} where ${tracks.albumId} = ${albums.id})`,
-  durationMs: sql<number>`coalesce((select sum(${tracks.durationMs}) from ${tracks} where ${tracks.albumId} = ${albums.id}), 0)`,
+  trackCount: sql<number>`(select count(*) from ${tracks} where ${tracks.albumId} = ${albums.id} and ${tracks.copyOf} is null)`,
+  onlyTitle: sql<string | null>`(select case when count(distinct ${tracks.title}) = 1 then min(${tracks.title}) end from ${tracks} where ${tracks.albumId} = ${albums.id} and ${tracks.copyOf} is null)`,
+  durationMs: sql<number>`coalesce((select sum(${tracks.durationMs}) from ${tracks} where ${tracks.albumId} = ${albums.id} and ${tracks.copyOf} is null), 0)`,
 }
 
 const albumVisible = (libIds: number[]) => (libIds.length ? inArray(albums.libraryId, libIds) : sql`0`)
@@ -270,7 +276,7 @@ export function genres(db: Db, libIds: number[]): Array<{ name: string; songCoun
   return db
     .select({ name: tracks.genre, songCount: count(), albumCount: sql<number>`count(distinct ${tracks.albumId})` })
     .from(tracks)
-    .where(and(visible(libIds), sql`${tracks.genre} is not null`))
+    .where(and(visible(libIds), sql`${tracks.genre} is not null`, isNull(tracks.copyOf)))
     .groupBy(tracks.genre)
     .orderBy(asc(tracks.genre))
     .all() as Array<{ name: string; songCount: number; albumCount: number }>

@@ -7,12 +7,13 @@ import { newPublicId } from '../auth/tokens.js'
 import type { Db } from '../db/client.js'
 import { albums, artists, mediaFiles, tracks, type libraries } from '../db/schema.js'
 import type { Logger } from '../log.js'
+import { markCopies } from '../music/copies.js'
 import { readAlacFormat } from './alac.js'
 import type { KindScanner } from './scanner.js'
 
 type LibraryRow = typeof libraries.$inferSelect
 /** The database or an open transaction: both read and write the same way. */
-type Writer = Pick<Db, 'select' | 'insert' | 'update'>
+type Writer = Pick<Db, 'select' | 'insert' | 'update' | 'delete'>
 
 export const AUDIO_EXTENSIONS = new Set(['.mp3', '.flac', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.wav', '.aiff', '.aif', '.wma', '.alac', '.ape', '.wv'])
 const COVER_NAMES = new Set(['cover', 'folder', 'front', 'album', 'albumart', 'albumartsmall'])
@@ -332,6 +333,7 @@ export class MusicScanner implements KindScanner {
 
     db.transaction((tx) => {
       this.joinAlbums(tx, lib.id)
+      markCopies(tx, lib.id)
 
       // Each album's cover, decided once per scan: a folder that has one wins over one that
       // doesn't, so disc folders without a cover can't clear it.

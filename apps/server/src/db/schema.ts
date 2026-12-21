@@ -295,6 +295,8 @@ export const tracks = sqliteTable(
       .notNull()
       .references(() => artists.id, { onDelete: 'cascade' }),
     title: text('title').notNull(),
+    /** The public id of the file this one is an identical copy of; lists leave copies out (music/copies.ts). */
+    copyOf: text('copy_of'),
     /** Everyone the file credits, when that is more than the main artist: guests are found by search. */
     artistCredit: text('artist_credit'),
     /** The file names an album but no album artist, so its album artist is worked out from the songs beside it. */

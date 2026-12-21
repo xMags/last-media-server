@@ -34,13 +34,14 @@ async function library(files: Record<string, Tags>) {
     await rescan()
   }
   const { access_token } = await (await s.request('/v1/auth/password', { body: { name: 'Dev', password: 'correct horse' } })).json()
-  const get = async (p: string) => (await s.request(`/v1${p}`, { headers: { authorization: `Bearer ${access_token}` } })).json()
+  const send = (p: string, init: { method?: string; body?: unknown } = {}) => s.request(`/v1${p}`, { ...init, headers: { authorization: `Bearer ${access_token}` } })
+  const get = async (p: string) => (await send(p)).json()
   const shelf = async (id: string): Promise<Item[]> => (await get(`/music/catalog/shelves/${id}?limit=100`)).items
   const rescan = async () => {
     await s.request(`/api/libraries/${lib.id}/scan`, { method: 'POST', body: {}, cookie })
     await s.deps.scanner.whenIdle()
   }
-  return { get, rescan, retag, albums: () => shelf('albums'), artists: () => shelf('artists'), remove: (name: string) => fs.rmSync(path.join(root, 'music', name)) }
+  return { get, send, rescan, retag, albums: () => shelf('albums'), artists: () => shelf('artists'), remove: (name: string) => fs.rmSync(path.join(root, 'music', name)) }
 }
 
 const summary = (albums: Item[]) => albums.map((a) => `${a.title} / ${a.artistName} / ${a.trackCount}`).sort()
@@ -137,6 +138,39 @@ describe('date added', () => {
     await retag({ 'a.mp3': { title: 'One', artist: 'C', album: 'Older' } })
     expect(summary(await albums())).toEqual(['Newer / B / 1', 'Older / C / 1'])
     expect((await albums()).map((a) => a.title)).toEqual(['Newer', 'Older'])
+  })
+})
+
+describe('identical copies of a file', () => {
+  const song = { title: 'Rang', artist: 'A', albumArtist: 'A', album: 'Rang - Single' }
+  type Song = { id: string; title: string; liked: boolean; playCount?: number }
+
+  it.each([['a.mp3', 'Folder/a.mp3'], ['Folder/a.mp3', 'a.mp3']])('are one song everywhere, and keep likes when %s goes', async (gone, other) => {
+    const { get, send, rescan, remove } = await library({ 'a.mp3': song, 'Folder/a.mp3': song, 'b.mp3': { title: 'Other', artist: 'A', albumArtist: 'A', album: 'Rang - Single' } })
+    const [single] = (await get('/music/catalog/shelves/singles')).items
+    expect(single.trackCount).toBe(2)
+    expect((await get(`/music/catalog/albums/${single.catalogId}`)).tracks.map((t: Song) => t.title)).toEqual(['Other', 'Rang'])
+    expect((await get('/music/search/all?q=rang')).songs.filter((t: Song) => t.title === 'Rang')).toHaveLength(1)
+    const rang = async (): Promise<Song[]> => (await get('/music/library')).tracks.filter((t: Song) => t.title === 'Rang')
+    const [kept] = await rang()
+    expect((await send('/music/liked', { body: { track: { ...kept } } })).ok).toBe(true)
+
+    // Whichever file is the one shown.
+    remove(gone)
+    await rescan()
+    const left = await rang()
+    expect(left).toEqual([expect.objectContaining({ liked: true })])
+    remove(other)
+    await rescan()
+    expect(await rang()).toEqual([])
+  })
+
+  it('are not other versions of a song', async () => {
+    const { get, retag } = await library({ 'a.mp3': song, 'Folder/a.mp3': song })
+    expect((await get('/music/library')).tracks).toHaveLength(1)
+    // Another size: another encoding.
+    await retag({ 'Folder/a.mp3': song })
+    expect((await get('/music/library')).tracks).toHaveLength(2)
   })
 })
 
