@@ -148,6 +148,7 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .box-head h2 { flex: 1; }
 .box-body { padding: 16px; }
 .box-foot { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--surface-2); }
+.box-foot.end { justify-content: flex-end; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
 .stat { padding: 16px 18px; display: flex; flex-direction: column; gap: 6px; border-left: 1px solid var(--border); margin-left: -1px; }
 .stat-value { font: 600 24px var(--mono); font-variant-numeric: tabular-nums; }

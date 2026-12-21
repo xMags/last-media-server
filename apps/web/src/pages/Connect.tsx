@@ -22,7 +22,7 @@ function AppBox({ title, steps, keyLabel, onCreate, canCreate, children }: { tit
         <ol className="steps">{steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
         {children}
       </div>
-      <div className="box-foot">
+      <div className="box-foot end">
         <button type="button" className="btn primary" onClick={onCreate} disabled={!canCreate}><I.Plus size={15} />{keyLabel}</button>
       </div>
     </section>
