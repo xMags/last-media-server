@@ -65,6 +65,30 @@ describe('linking services', () => {
     expect((await s.request('/api/links', { body: { url: `${ADDON}/manifest.json` }, cookie })).status).toBe(409)
   })
 
+  it("shows what an add-on is and offers, and lets the owner change its address after reconfiguring it", async () => {
+    const OTHER = 'http://addon.test/bmV3LWNvbmZpZ3VyYXRpb24tdGhhdC1pcy1sb25n'
+    const manifest = {
+      id: 'org.example.archive', name: 'Family Archive', version: '1.0.0', types: ['movie'], resources: ['stream', 'catalog'],
+      description: 'Films from the family archive.', logo: 'https://addon.test/logo.png', behaviorHints: { configurable: true, adult: false },
+      catalogs: [{ type: 'movie', id: 'new', name: 'New arrivals' }],
+    }
+    const { s, cookie } = await setup(addonRoutes({ [`${ADDON}/manifest.json`]: manifest, [`${OTHER}/manifest.json`]: { ...manifest, version: '1.1.0' } }))
+    const link = await (await s.request('/api/links', { body: { url: `${ADDON}/manifest.json` }, cookie })).json()
+    expect(link.addon).toEqual({
+      version: '1.0.0', description: 'Films from the family archive.', logo: 'https://addon.test/logo.png', types: ['movie'],
+      resources: ['stream', 'catalog'], catalogs: [{ type: 'movie', name: 'New arrivals' }], configurable: true,
+    })
+    expect(await (await s.request(`/api/links/${link.id}`, { cookie })).json()).toMatchObject({ name: 'Family Archive', configureUrl: `${ADDON}/configure` })
+    expect(JSON.stringify(await (await s.request('/api/links', { cookie })).json())).not.toContain(CONFIG)
+
+    const bad = await s.request(`/api/links/${link.id}`, { method: 'PATCH', body: { url: 'http://nowhere.test/manifest.json' }, cookie })
+    expect(bad.status).toBe(422)
+    expect((await (await s.request(`/api/links/${link.id}`, { cookie })).json()).addon.version).toBe('1.0.0')
+    const moved = await (await s.request(`/api/links/${link.id}`, { method: 'PATCH', body: { url: `${OTHER}/manifest.json` }, cookie })).json()
+    expect(moved).toMatchObject({ address: 'http://addon.test/••••/manifest.json', addon: { version: '1.1.0' }, status: 'online' })
+    expect((await s.request(`/api/links/${link.id}`, { method: 'PATCH', body: { token: 'x' }, cookie })).status).toBe(400)
+  })
+
   it('explains why an address could not be linked', async () => {
     const { s, cookie } = await setup({
       'http://empty.test/manifest.json': { id: 'x', name: 'Catalog only', types: ['movie'], resources: ['catalog'] },
@@ -158,6 +182,12 @@ describe('linked music providers in Last Music Player', () => {
     expect((await wrong.json()).message).toBe('The service refused the key.')
     const ok = await (await s.request('/api/links', { body: { url: P, token: 'linked-secret' }, cookie })).json()
     expect(ok).toMatchObject({ kind: 'provider', name: 'Home Radio', hasToken: true })
+
+    // A new key is checked before it replaces the old one.
+    const wrongKey = await s.request(`/api/links/${ok.id}`, { method: 'PATCH', body: { token: 'nope' }, cookie })
+    expect(wrongKey.status).toBe(422)
+    expect((await s.request(`/api/links/${ok.id}`, { method: 'PATCH', body: { token: 'linked-secret' }, cookie })).status).toBe(200)
+    expect((await s.request(`/api/links/${ok.id}`, { method: 'PATCH', body: { hideCatalogs: true }, cookie })).status).toBe(400)
   })
 
   it('merges search results, drops foreign catalogue ids and rewrites artwork', async () => {
@@ -287,6 +317,27 @@ describe('catalogue and detail add-ons in Halo', () => {
       { id: 'com.example.meta', transportUrlSha256: createHash('sha256').update(`${META}/manifest.json`).digest('hex') },
       { id: 'tmdb-addon', transportUrlSha256: createHash('sha256').update(`${TMDB}/manifest.json`).digest('hex') },
     ])
+  })
+
+  it("follows the owner's order, and keeps a hidden add-on's catalogues out of apps", async () => {
+    const { s, cookie, get, halo } = await linked()
+    const links = await (await s.request('/api/links', { cookie })).json()
+    const ids = links.map((l: { id: string }) => l.id)
+    // Every id of the kind, once; anything else means the page is out of date.
+    expect((await s.request('/api/links/order', { method: 'PUT', body: { ids: [ids[1]] }, cookie })).status).toBe(409)
+    expect((await s.request('/api/links/order', { method: 'PUT', body: { ids: [ids[1], ids[1]] }, cookie })).status).toBe(409)
+    const reordered = await (await s.request('/api/links/order', { method: 'PUT', body: { ids: [ids[1], ids[0]] }, cookie })).json()
+    expect(reordered.map((l: { id: string }) => l.id)).toEqual([ids[1], ids[0]])
+    expect((await get('/manifest.json')).catalogs.map((c: { name: string }) => c.name)).toEqual(['Popular', 'Popular'])
+    expect((await get('/manifest.json')).catalogs[0].id).toMatch(/tmdb\.top$/)
+
+    const hidden = await (await s.request(`/api/links/${ids[0]}`, { method: 'PATCH', body: { hideCatalogs: true }, cookie })).json()
+    expect(hidden.hideCatalogs).toBe(true)
+    const m = await get('/manifest.json')
+    expect(m.catalogs.map((c: { id: string }) => c.id)).toEqual([expect.stringMatching(/tmdb\.top$/)])
+    // Still asked for title details.
+    expect((await get('/meta/movie/tt0000001.json')).meta.name).toBe('Old Film')
+    expect((await s.request(`/addon/${halo}/catalog/movie/ln-${ids[0]}-top.json`)).status).toBe(502)
   })
 
   it('passes their catalogues on, with extras, keeping only entries that name a title', async () => {

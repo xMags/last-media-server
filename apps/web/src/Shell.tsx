@@ -4,7 +4,7 @@ import * as I from './icons'
 import { AttentionPage } from './pages/Attention'
 import { ConnectPage } from './pages/Connect'
 import { LibrariesPage } from './pages/Libraries'
-import { LinkedPage } from './pages/Linked'
+import { LinkedDetailPage, LinkedPage } from './pages/Linked'
 import { OverviewPage } from './pages/Overview'
 import { SettingsPage } from './pages/Settings'
 import { UsersPage } from './pages/Users'
@@ -25,8 +25,14 @@ const PAGES = {
 /** Pages of forms and text sit in a centred column; table pages keep the full width. */
 const NARROW = new Set<string>(['/connect', '/settings'])
 
+/** A page of one linked service: `/linked/<public id>`. */
+const LINKED_DETAIL = /^\/linked\/([A-Za-z0-9_-]{1,64})$/
+
 export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const path = usePath()
+  const linkedId = LINKED_DETAIL.exec(path)?.[1]
+  // A detail page belongs to its list in the sidebar.
+  const section = linkedId ? '/linked' : path
   const Page = PAGES[path as keyof typeof PAGES] ?? OverviewPage
   // The sidebar count, the offline banner and the status on Settings come from one light poll.
   const { data: overview, error } = useData(() => api<Overview>('/overview'), [], 10_000)
@@ -38,7 +44,7 @@ export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     onSignOut()
   }
   const nav = (to: keyof typeof PAGES, label: string, icon: React.ReactNode, extra?: React.ReactNode) => (
-    <Link to={to} aria-current={(PAGES[path as keyof typeof PAGES] ? path : '/') === to ? 'page' : undefined}>
+    <Link to={to} aria-current={(PAGES[section as keyof typeof PAGES] ? section : '/') === to ? 'page' : undefined}>
       {icon}
       <span style={{ flex: 1 }}>{label}</span>
       {extra}
@@ -73,9 +79,9 @@ export function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
             </div>
           </div>
         </nav>
-        <main className={NARROW.has(path) ? 'page narrow' : 'page'}>
+        <main className={NARROW.has(path) || linkedId ? 'page narrow' : 'page'}>
           <ServerStatusContext.Provider value={{ online: !offline, version: overview?.version ?? null }}>
-            <Page />
+            {linkedId ? <LinkedDetailPage key={linkedId} id={linkedId} /> : <Page />}
           </ServerStatusContext.Provider>
         </main>
       </div>

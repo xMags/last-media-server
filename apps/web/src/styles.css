@@ -10,6 +10,7 @@
   --nav-rule: #1f2430;
   --surface: #12151c;
   --surface-2: #151922;
+  --logo-tile: #12151c;
   --control: #171b24;
   --control-hover: #1d2230;
   --input: #0f1218;
@@ -57,6 +58,7 @@
   --nav-rule: #dcdfe6;
   --surface: #ffffff;
   --surface-2: #f6f7f9;
+  --logo-tile: #1a1e27;
   --control: #ffffff;
   --control-hover: #f0f2f5;
   --input: #ffffff;
@@ -294,3 +296,35 @@ h2 { margin: 0; font-size: 14px; font-weight: 600; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Linked services: a card per service, and a page per service. */
+.svc-group { display: flex; flex-direction: column; gap: 10px; }
+.svc-group-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.svc-group-head h2 { font-size: 14px; }
+.svc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.svc-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; transition: border-color 120ms var(--ease); }
+.svc-card:hover { border-color: var(--border-strong); }
+.svc-card.off .svc-logo, .svc-card.off .svc-card-title { opacity: 0.55; }
+.svc-card-top { display: flex; align-items: center; gap: 12px; padding: 14px 14px 12px; }
+.svc-card-title { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.svc-name { font-size: 14px; font-weight: 600; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-name:hover { color: var(--accent-text); }
+.svc-name::after { content: ''; position: absolute; inset: 0; }
+.svc-card { position: relative; }
+.svc-card .switch, .svc-card .icon-btn { position: relative; z-index: 1; }
+.svc-meta { font: 500 11.5px var(--mono); color: var(--text-4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-card-foot { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-top: 1px solid var(--rule); background: var(--surface-2); border-radius: 0 0 10px 10px; }
+.svc-offers { font-size: 12.5px; color: var(--text-3); }
+.svc-catalogs { display: flex; flex-direction: column; gap: 6px; }
+.svc-catalogs-type { display: inline-block; min-width: 64px; margin-right: 8px; font: 600 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-4); }
+.svc-note { font: 500 11.5px var(--mono); color: var(--text-4); }
+.svc-order { margin-left: auto; display: flex; gap: 2px; }
+.svc-order .icon-btn:disabled { color: var(--text-5); opacity: 0.45; cursor: default; background: none; }
+/* Add-on logos are drawn for dark backgrounds, so their tile is dark in both themes. */
+.svc-logo { flex: none; border-radius: 10px; object-fit: contain; background: var(--logo-tile); border: 1px solid var(--border); padding: 3px; box-sizing: border-box; }
+.svc-logo-empty { padding: 0; display: inline-flex; align-items: center; justify-content: center; font-weight: 600; color: var(--accent-text); background: var(--accent-tint); border-color: var(--accent-stroke); }
+.back-link { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--text-3); align-self: flex-start; }
+.back-link:hover { color: var(--text-1); }
+.svc-head { display: flex; align-items: center; gap: 14px; }
+.svc-head-text { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+.svc-head-text h1 { overflow-wrap: anywhere; }

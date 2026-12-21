@@ -108,11 +108,27 @@ export interface LinkedService {
   address: string
   hasToken: boolean
   enabled: boolean
+  position: number
+  /** Add-ons: catalogues kept out of apps (off Halo's Home). */
+  hideCatalogs: boolean
+  /** Add-ons: what the manifest says about it; null for providers or before it was read. */
+  addon: {
+    version: string | null
+    description: string | null
+    logo: string | null
+    types: string[]
+    resources: string[]
+    catalogs: Array<{ type: string; name: string }>
+    configurable: boolean
+  } | null
   status: 'online' | 'error' | 'paused' | 'unknown'
   lastError: string | null
   lastCheckAt: string | null
   createdAt: string
 }
+
+/** One service on its own page: an add-on with a settings page also gets that page's address. */
+export interface LinkedServiceDetail extends LinkedService { configureUrl: string | null }
 
 export type KeyApp = 'halo' | 'lmp' | 'subsonic' | 'any'
 

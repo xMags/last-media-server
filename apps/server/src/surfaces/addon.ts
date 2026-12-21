@@ -135,6 +135,7 @@ export function addonRoutes(deps: AppDeps) {
     // types and id prefixes added to ours, so apps ask this server for their titles.
     const linked = ownFilesOnly(c) ? [] : deps.links.addons()
     for (const { link, manifest } of linked) {
+      if (link.hideCatalogs) continue
       for (const cat of manifest.catalogs) catalogs.push({ ...cat, id: `ln-${link.publicId}-${cat.id}` } as (typeof catalogs)[number])
     }
     const types = new Set<string>(['movie', 'series'])

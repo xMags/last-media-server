@@ -2,23 +2,10 @@ import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { type Settings, api, errorText } from '../api'
 import { useServerStatus } from '../serverStatus'
 import { type ThemeChoice, setThemeChoice, themeChoice } from '../theme'
-import { useData } from '../ui'
+import { Setting, useData } from '../ui'
 
 function Saved({ at }: { at: number | null }) {
   return at ? <span className="muted" role="status">Saved</span> : null
-}
-
-/** One settings row: what it is on the left, the control on the right. */
-function Setting({ label, hint, htmlFor, children }: { label: string; hint?: ReactNode; htmlFor?: string; children: ReactNode }) {
-  return (
-    <div className="setting">
-      <div className="setting-text">
-        {htmlFor ? <label htmlFor={htmlFor} style={{ fontWeight: 500 }}>{label}</label> : <span>{label}</span>}
-        {hint && <small>{hint}</small>}
-      </div>
-      <div className="setting-control">{children}</div>
-    </div>
-  )
 }
 
 function Footer({ error, savedAt, children }: { error: string | null; savedAt: number | null; children: ReactNode }) {

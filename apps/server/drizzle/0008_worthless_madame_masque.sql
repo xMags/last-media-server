@@ -1,0 +1,3 @@
+ALTER TABLE `linked_services` ADD `position` integer DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE `linked_services` ADD `hide_catalogs` integer DEFAULT false NOT NULL;--> statement-breakpoint
+UPDATE `linked_services` SET `position` = (SELECT count(*) FROM `linked_services` AS `b` WHERE `b`.`kind` = `linked_services`.`kind` AND (`b`.`created_at` < `linked_services`.`created_at` OR (`b`.`created_at` = `linked_services`.`created_at` AND `b`.`id` < `linked_services`.`id`)));

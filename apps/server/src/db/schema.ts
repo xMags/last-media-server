@@ -329,6 +329,10 @@ export const linkedServices = sqliteTable('linked_services', {
   /** Add-ons: the manifest's types, resources and id prefixes, as JSON, to know what to ask it for. */
   manifest: text('manifest'),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  /** The owner's order within a kind: the order services are asked in and shown to apps. */
+  position: integer('position').notNull().default(0),
+  /** Add-ons: keep their catalogues out of apps (rows on Halo's Home) while still asking them for the rest. */
+  hideCatalogs: integer('hide_catalogs', { mode: 'boolean' }).notNull().default(false),
   lastCheckAt: integer('last_check_at', { mode: 'timestamp_ms' }),
   /** Last failure seen when asking the service, shown to the owner; null when it answered. */
   lastError: text('last_error'),

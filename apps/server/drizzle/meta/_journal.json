@@ -57,6 +57,13 @@
       "when": 1797824289593,
       "tag": "0007_salty_glorian",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797826463301,
+      "tag": "0008_worthless_madame_masque",
+      "breakpoints": true
     }
   ]
 }

@@ -133,6 +133,17 @@ describe('Halo account API', () => {
     expect(keys.map((k) => [k.label, k.app])).toEqual([['Halo sign-in', 'halo']])
   })
 
+  it("lists them in the owner's order, and marks one the owner keeps off Home", async () => {
+    const { s, call, token, cookie } = await setup()
+    const bearer = await token()
+    await s.request('/api/links/order', { method: 'PUT', body: { ids: ['L1nkStreams00002', 'L1nkCinemeta0001'] }, cookie })
+    expect((await s.request('/api/links/L1nkCinemeta0001', { method: 'PATCH', body: { hideCatalogs: true }, cookie })).status).toBe(200)
+    const { global } = await (await call('/addons', { bearer })).json()
+    expect(global.map((a: { id: string }) => a.id)).toEqual(['lms-files', 'L1nkStreams00002', 'L1nkCinemeta0001'])
+    expect(global[2]).toMatchObject({ hideCatalogs: true, manifest: { catalogs: [] } })
+    expect(global[1].hideCatalogs).toBeUndefined()
+  })
+
   it('finds streams from the files and the linked add-ons, ranked', async () => {
     const { call, token } = await setup()
     const res = await call('/streams?type=movie&videoId=tt1111111&ownAddons=device&lineMbps=50&runtimeSeconds=6000', { bearer: await token() })

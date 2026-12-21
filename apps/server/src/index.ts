@@ -59,7 +59,7 @@ function main(): void {
 
   const added = addDefaultAddons(database.db, now())
   if (added) log.info('Added the default add-ons', { count: added })
-  void deps.links.fillManifests()
+  void deps.links.fillManifests({ all: true })
 
   if (!ownerExists(deps)) {
     deps.setupCode = new SetupCode()

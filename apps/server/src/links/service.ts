@@ -18,10 +18,16 @@ const Text = (max: number) => z.string().max(max)
 /** A catalogue as an add-on declares it; its other fields (extra, genres, ...) are passed on to apps as they are. */
 const AddonCatalog = z.looseObject({ type: Text(64), id: Text(256), name: Text(256).optional() })
 
+/** What an add-on tells about its settings page; only these two hints are kept. */
+const BehaviorHints = z.object({ configurable: z.boolean().optional(), configurationRequired: z.boolean().optional() }).partial()
+
 export const AddonManifest = z.object({
   id: Text(256),
   name: Text(256),
   version: Text(64).optional(),
+  description: Text(2000).optional().catch(undefined),
+  logo: Http.optional().catch(undefined),
+  behaviorHints: BehaviorHints.optional().catch(undefined),
   types: z.array(Text(64)).max(50).default([]),
   idPrefixes: z.array(Text(64)).max(50).optional(),
   resources: z
@@ -205,24 +211,26 @@ export class LinkedServices {
     return this.deps.fetch ?? fetch
   }
 
-  /** Enabled services of a kind, in the order they were added: the order add-ons are asked in. */
+  /** Enabled services of a kind, in the owner's order: the order add-ons are asked in. */
   enabled(kind: 'addon' | 'provider'): LinkRow[] {
     return this.deps.db
       .select()
       .from(linkedServices)
       .where(and(eq(linkedServices.kind, kind), eq(linkedServices.enabled, true)))
-      .orderBy(asc(linkedServices.createdAt), asc(linkedServices.id))
+      .orderBy(asc(linkedServices.position), asc(linkedServices.createdAt), asc(linkedServices.id))
       .all()
   }
 
   /**
    * Fetches the manifest of any enabled add-on that has none stored yet (the built-in
    * ones are added before the server has been online). Each is retried at most every
-   * ten minutes, so an add-on that is down costs nothing between tries.
+   * ten minutes, so an add-on that is down costs nothing between tries. With `all`
+   * (once at start), every enabled add-on's manifest is fetched again, so a new
+   * version, logo or description shows up; one that can't be reached keeps the old.
    */
-  async fillManifests(): Promise<void> {
+  async fillManifests(opts: { all?: boolean } = {}): Promise<void> {
     const now = this.deps.now().getTime()
-    const missing = this.enabled('addon').filter((l) => !l.manifest && now - (this.manifestTries.get(l.id) ?? 0) > 10 * 60 * 1000)
+    const missing = this.enabled('addon').filter((l) => (opts.all || !l.manifest) && now - (this.manifestTries.get(l.id) ?? 0) > 10 * 60 * 1000)
     await Promise.all(
       missing.map(async (link) => {
         this.manifestTries.set(link.id, now)
@@ -231,7 +239,7 @@ export class LinkedServices {
           this.deps.db.update(linkedServices).set({ manifest: JSON.stringify(manifest), lastError: null, lastCheckAt: this.deps.now() }).where(eq(linkedServices.id, link.id)).run()
           this.manifestTries.delete(link.id)
         } catch (err) {
-          this.note(link, err instanceof LinkError ? err.message : 'The service could not be read.')
+          if (!link.manifest) this.note(link, err instanceof LinkError ? err.message : 'The service could not be read.')
         }
       }),
     )
@@ -252,7 +260,7 @@ export class LinkedServices {
   /** One catalogue of one linked add-on, as it answered; null when it can't be had. */
   async addonCatalog(linkPublicId: string, type: string, catalogId: string, extra: Record<string, string>): Promise<{ metas: unknown[] } | null> {
     const found = this.addons().find((a) => a.link.publicId === linkPublicId)
-    if (!found || !found.manifest.catalogs.some((c) => c.type === type && c.id === catalogId)) return null
+    if (!found || found.link.hideCatalogs || !found.manifest.catalogs.some((c) => c.type === type && c.id === catalogId)) return null
     const pairs = Object.entries(extra).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
     const url = `${found.link.url}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(catalogId)}${pairs.length ? `/${pairs.join('&')}` : ''}.json`
     const cached = this.catalogs.get(url)

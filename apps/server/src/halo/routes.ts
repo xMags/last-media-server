@@ -183,7 +183,10 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
     if (filesManifest) global.push({ id: FILES_ADDON_ID, transportUrl: `${filesBase}/manifest.json`, manifest: filesManifest, position: 0 })
     for (const { link, manifest } of linked) {
       const parsed = parseManifest({ version: '0.0.0', ...manifest })
-      if (parsed) global.push({ id: link.publicId, transportUrl: `${link.url}/manifest.json`, manifest: parsed, position: global.length })
+      if (!parsed) continue
+      // Off Home for everyone: Halo gets the entry without its catalogues, and the flag so it can say why.
+      const entry: Effective = { id: link.publicId, transportUrl: `${link.url}/manifest.json`, manifest: parsed, position: global.length }
+      global.push(link.hideCatalogs ? { ...stripHiddenCatalogs({ ...entry, hideCatalogs: true }) } : entry)
     }
     const ctx: ResolveContext = {
       fetch: dispatch,
@@ -236,7 +239,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
     const globalUrls = new Set(global.map((a) => a.transportUrl))
     return c.json({
       // Addresses redacted, as Halo's server does for anyone but an administrator.
-      global: global.map((a) => ({ id: a.id, manifest: a.manifest, position: a.position })),
+      global: global.map((a) => ({ id: a.id, manifest: a.manifest, position: a.position, ...(a.hideCatalogs ? { hideCatalogs: true } : {}) })),
       user: ownRows(user.rowId).map(toEntry).map((a) => markProvidedGlobally(a, globalUrls)).map(stripHiddenCatalogs),
     })
   })

@@ -39,6 +39,7 @@ export function addDefaultAddons(db: Db, now: Date): number {
           tokenEnc: null,
           manifest: null,
           enabled: true,
+          position: i,
           lastCheckAt: null,
           lastError: null,
           // A millisecond apart, so they keep this order.

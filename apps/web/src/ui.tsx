@@ -154,3 +154,16 @@ export function FolderPicker({ value, onChange }: { value: string[]; onChange: (
     </div>
   )
 }
+
+/** One settings row: what it is on the left, the control on the right. */
+export function Setting({ label, hint, htmlFor, children }: { label: string; hint?: ReactNode; htmlFor?: string; children: ReactNode }) {
+  return (
+    <div className="setting">
+      <div className="setting-text">
+        {htmlFor ? <label htmlFor={htmlFor} style={{ fontWeight: 500 }}>{label}</label> : <span>{label}</span>}
+        {hint && <small>{hint}</small>}
+      </div>
+      <div className="setting-control">{children}</div>
+    </div>
+  )
+}

@@ -25,6 +25,9 @@ export const Close = (p: P) => <Icon {...p}><path d="M18 6 6 18M6 6l12 12" /></I
 export const Trash = (p: P) => <Icon {...p}><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" /></Icon>
 export const Copy = (p: P) => <Icon {...p}><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" /></Icon>
 export const Up = (p: P) => <Icon {...p}><path d="m18 15-6-6-6 6" /></Icon>
+export const Down = (p: P) => <Icon {...p}><path d="m6 9 6 6 6-6" /></Icon>
+export const Back = (p: P) => <Icon {...p}><path d="m15 18-6-6 6-6" /></Icon>
+export const External = (p: P) => <Icon {...p}><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></Icon>
 export const Search = (p: P) => <Icon {...p}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></Icon>
 
 export function Logo({ size = 26 }: { size?: number }) {
