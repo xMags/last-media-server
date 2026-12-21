@@ -11,9 +11,9 @@ function Saved({ at }: { at: number | null }) {
 function Footer({ error, savedAt, children }: { error: string | null; savedAt: number | null; children: ReactNode }) {
   return (
     <div className="box-foot">
+      {error && <span role="alert" style={{ color: 'var(--danger)' }}>{error}</span>}
+      <span style={{ marginLeft: 'auto' }}><Saved at={savedAt} /></span>
       {children}
-      <Saved at={savedAt} />
-      {error && <span role="alert" style={{ color: 'var(--danger)', marginLeft: 'auto' }}>{error}</span>}
     </div>
   )
 }
