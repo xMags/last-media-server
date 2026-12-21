@@ -21,7 +21,11 @@ link.
   and OpenSubsonic apps: browse, search, stream with seeking, covers, timed
   lyrics.
 - **A browser console** to add folders, fix unmatched titles, manage people and
-  their keys, and link other servers.
+  their keys, and manage add-ons: other servers you link, shown in the order
+  and with the logos you choose.
+- **Outside access from the console**: reach the server at your own domain
+  with HTTPS, through a built-in Cloudflare Tunnel or your own reverse proxy.
+  A guided page walks through each step and checks the result.
 - **One account per person**: one owner and any number of invited people,
   each with a name and password on this server and per-library access. The
   same account signs in to the console and to Halo, through the server's
@@ -43,6 +47,22 @@ docker logs last-media-server   # shows the one-time setup code
 
 Open `http://<your-server>:4810`, enter the setup code, and add your folders.
 
+## Reaching it from outside your home
+
+Open **Outside access** in the console and pick one:
+
+- **Cloudflare Tunnel** (recommended): works on any connection, with no router
+  changes. Create a tunnel in your Cloudflare account, paste its install
+  command into the console, and add a route to `http://localhost:4810`. The
+  server runs the tunnel itself; nothing else to install.
+- **Your own reverse proxy**: for a home with a public IP address. Point a DNS
+  record at your home, forward ports 80 and 443, and add the Caddy or Nginx
+  configuration the console fills in for your domain.
+
+Either way, the console checks that the address really reaches this server
+before handing it to your apps. Switching between the two pauses the other
+one; its settings stay for when you switch back.
+
 ## Security in brief
 
 - Media folders are mounted read only; the server never writes to them.
@@ -53,6 +73,9 @@ Open `http://<your-server>:4810`, enter the setup code, and add your folders.
   sign-ins. Media links are signed and tied to a key, so revoking a key
   ends its links.
 - A new server can only be claimed with a code printed to its own log.
+- A Cloudflare Tunnel token is stored encrypted with the server's secret and
+  is never sent back to the browser. An outside address is used only after
+  the server proves, with a signed challenge, that it reaches this server.
 
 ## Development
 
