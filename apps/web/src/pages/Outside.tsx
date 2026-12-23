@@ -48,7 +48,7 @@ function pausedNote(view: OutsideView, way: OutsideMode): string | null {
 
 function ModeChoice({ view, onPick }: { view: OutsideView; onPick: (m: OutsideMode) => void }) {
   const choices: Array<{ value: OutsideMode; title: string; text: string; recommended?: boolean }> = [
-    { value: 'tunnel', title: 'Cloudflare Tunnel', text: 'No router changes. Needs a domain on Cloudflare.', recommended: true },
+    { value: 'tunnel', title: 'Cloudflare Tunnel', text: 'No router changes. Needs a domain on Cloudflare, which may limit streaming of large videos.', recommended: true },
     { value: 'proxy', title: 'My own reverse proxy', text: 'Your router forwards ports 80 and 443 to Caddy or Nginx.' },
     { value: 'off', title: 'Home network only', text: 'Apps reach this server only at home.' },
   ]
