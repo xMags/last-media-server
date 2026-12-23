@@ -326,11 +326,12 @@ export function addonRoutes(deps: AppDeps) {
       .select()
       .from(subtitles)
       .where(inArray(subtitles.mediaFileId, fileIds))
+      .orderBy(asc(subtitles.forced), asc(subtitles.id))
       .all()
       .map((s) => ({
         id: `lms-${s.publicId}`,
         url: `${origin}/media/s/${s.publicId}/${linkToken(deps.secret, 's', s.publicId, keyPublicId)}/${linkName(s.path)}`,
-        lang: s.lang,
+        lang: s.forced ? forcedLanguage(s.lang) : s.lang,
       }))
   }
 
@@ -419,6 +420,17 @@ export function addonRoutes(deps: AppDeps) {
   app.get('/:key/subtitles/:type/:id', subtitlesHandler)
 
   return app
+}
+
+const languageNames = new Intl.DisplayNames('en', { type: 'language' })
+
+/**
+ * A forced file holds only the lines spoken in another language. It is named in
+ * words ("English (forced)") rather than by code, so that an app choosing
+ * subtitles by language never takes it for the full ones.
+ */
+function forcedLanguage(lang: string): string {
+  return lang === 'und' ? 'Forced' : `${languageNames.of(lang) ?? lang} (forced)`
 }
 
 function metaPreview(t: TitleRow, art: (file: string) => string) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { parseId } from '../src/surfaces/addon.js'
-import { setupLibraries } from './fixtures.js'
+import { setupLibraries, writeFile } from './fixtures.js'
 
 /**
  * Shapes Halo reads, mirrored from Halo's packages/core/src/addon/types.ts
@@ -119,6 +119,22 @@ describe('Halo add-on', () => {
     const { streams } = await get('/stream/movie/tt1111111.json')
     expect(streams[0].name).toMatch(/\binstant\b/i)
     expect(streams[0].name).toContain('1080p')
+  })
+
+  it('names forced subtitles in words, after the full ones, so apps never pick them for the language', async () => {
+    const { s, root, cookie, movies, get } = await withKey()
+    writeFile(root, 'movies/The Long Harbour (2019)/The Long Harbour (2019).de.forced.srt', 40)
+    writeFile(root, 'movies/The Long Harbour (2019)/The Long Harbour (2019).de.srt', 50)
+    writeFile(root, 'movies/The Long Harbour (2019)/The Long Harbour (2019).forced.srt', 40)
+    await s.request(`/api/libraries/${movies.id}/scan`, { method: 'POST', body: {}, cookie })
+    await s.deps.scanner.whenIdle()
+
+    const languages = (list: Array<{ lang: string }>) => list.map((x) => x.lang)
+    const fromStream = (await (await get('/stream/movie/tt1111111.json')).json()).streams[0].subtitles
+    expect(languages(fromStream).slice(0, 2).sort()).toEqual(['eng', 'ger'])
+    expect(languages(fromStream).slice(2).sort()).toEqual(['Forced', 'German (forced)'])
+    const asked = (await (await get('/subtitles/movie/tt1111111.json')).json()).subtitles
+    expect(languages(asked)).toEqual(languages(fromStream))
   })
 
   it('builds links from the address the app used, trusting proxy headers only behind a proxy', async () => {
