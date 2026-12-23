@@ -31,6 +31,7 @@ import type { AddonEntry, LibraryItem, WatchState } from './core/api/types.js'
 import { safeFetch as guardedFetch } from './core/safeFetch.js'
 import { ProxyTargetError } from './core/proxyGuard.js'
 import { MAX_LINE_MBPS, MAX_RUNTIME_SECONDS, MAX_SCREEN_HEIGHT, rankStreamResults } from './core/sources/ranking.js'
+import { peopleRoutes } from './people.js'
 
 /**
  * Halo's account API, so a member can sign in to Halo with this server and
@@ -46,7 +47,8 @@ import { MAX_LINE_MBPS, MAX_RUNTIME_SECONDS, MAX_SCREEN_HEIGHT, rankStreamResult
  *   console, so nobody is an administrator through Halo.
  * - Addresses of the add-ons for everyone never reach the app: the files
  *   add-on's carries the member's key, linked ones can carry the owner's.
- * - No people search or link lookup: this server holds no TMDB token for them.
+ * - People search and link lookups (./people.ts) run on the TMDB key the owner
+ *   saved in the console, and are off without one.
  */
 
 // Client sends only transport URLs (array order = priority). Manifests are
@@ -556,14 +558,12 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
     return c.json(await resolveSubtitles(r.addons, type, videoId, query, r.ctx))
   })
 
-  authed.get('/capabilities', (c) =>
-    c.json({ people: false, lookup: false, magnets: { enabled: false, cachedOnly: true }, ownAddonsOnDevice: true }),
-  )
+  authed.get('/capabilities', (c) => {
+    const hasTmdb = deps.tmdb.client() !== null
+    return c.json({ people: hasTmdb, lookup: hasTmdb, magnets: { enabled: false, cachedOnly: true }, ownAddonsOnDevice: true })
+  })
 
-  const notAvailable = (c: Context) => c.json({ error: 'not_available' }, 404)
-  authed.get('/people/search', notAvailable)
-  authed.get('/people/:tmdbId', notAvailable)
-  authed.get('/lookup', notAvailable)
+  authed.route('/', peopleRoutes(deps))
 
   app.route('/', authed)
   app.notFound((c) => c.json({ error: 'not found' }, 404))

@@ -4,9 +4,11 @@ import { SETTINGS, type SettingKey, getAllSettings, setSettings } from '../confi
 import type { AppDeps, AppEnv } from '../context.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
+import { TmdbKeyError } from '../metadata/tmdbKey.js'
 import { requireOwner } from './middleware.js'
 
 const Body = z.record(z.string(), z.unknown())
+const TmdbKeyBody = z.object({ key: z.string().min(1).max(4096) })
 
 /** Set only through the Outside page (admin/outside.ts), which checks an address works before keeping it. */
 const OUTSIDE_ONLY = new Set<string>(['outsideMode', 'outsideUrl'])
@@ -15,11 +17,13 @@ export function settingsRoutes(deps: AppDeps) {
   const app = new Hono<AppEnv>()
   app.use('*', requireOwner(deps))
 
-  /** The TMDB key is never sent back; the console only learns whether one is set. */
-  const view = () => {
-    const { tmdbKey, ...rest } = getAllSettings(deps.db)
-    return { ...rest, tmdbKeySet: tmdbKey.length > 0, port: deps.env.port, mediaRoot: deps.env.mediaRoot }
-  }
+  /** The TMDB key is never sent back; the console only learns whether one is set and works. */
+  const view = () => ({
+    ...getAllSettings(deps.db),
+    tmdbKey: deps.tmdb.status(),
+    port: deps.env.port,
+    mediaRoot: deps.env.mediaRoot,
+  })
 
   app.get('/', (c) => c.json(view()))
 
@@ -37,6 +41,22 @@ export function settingsRoutes(deps: AppDeps) {
       throw err
     }
     deps.onConfigChanged()
+    return c.json(view())
+  })
+
+  app.put('/tmdb-key', async (c) => {
+    const { key } = await readJson(c, TmdbKeyBody)
+    try {
+      await deps.tmdb.save(key)
+    } catch (err) {
+      if (err instanceof TmdbKeyError) throw new ApiError(400, 'tmdb_key', err.message)
+      throw err
+    }
+    return c.json(view())
+  })
+
+  app.delete('/tmdb-key', (c) => {
+    deps.tmdb.remove()
     return c.json(view())
   })
 

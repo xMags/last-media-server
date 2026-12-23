@@ -153,7 +153,7 @@ export interface Settings {
   watchFolders: boolean
   rescanHours: number
   metadataLanguage: string
-  tmdbKeySet: boolean
+  tmdbKey: 'none' | 'working' | 'refused'
   behindProxy: boolean
   outsideMode: OutsideMode
   port: number

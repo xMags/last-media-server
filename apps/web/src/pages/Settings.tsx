@@ -3,7 +3,11 @@ import { type Settings, api, errorText } from '../api'
 import { useServerStatus } from '../serverStatus'
 import { type ThemeChoice, setThemeChoice, themeChoice } from '../theme'
 import { Link } from '../router'
-import { Setting, useData } from '../ui'
+import { Confirm, Setting, useData } from '../ui'
+import * as I from '../icons'
+
+const TMDB_KEY_PAGE = 'https://www.themoviedb.org/settings/api'
+const TMDB_KEY_REFUSED = 'TMDB no longer accepts the saved key. Paste a new one.'
 
 function Saved({ at }: { at: number | null }) {
   return at ? <span className="muted" role="status">Saved</span> : null
@@ -119,6 +123,88 @@ function ScanningBox({ settings }: { settings: Settings }) {
   )
 }
 
+function PeopleSearchBox({ settings }: { settings: Settings }) {
+  const [status, setStatus] = useState(settings.tmdbKey)
+  const [replacing, setReplacing] = useState(false)
+
+  if (status === 'working' && !replacing) {
+    return <SavedTmdbKey onReplace={() => setReplacing(true)} onRemoved={setStatus} />
+  }
+  return (
+    <TmdbKeyForm
+      status={status}
+      onCancel={replacing ? () => setReplacing(false) : undefined}
+      onSaved={(next) => {
+        setStatus(next)
+        setReplacing(false)
+      }}
+    />
+  )
+}
+
+function SavedTmdbKey({ onReplace, onRemoved }: { onReplace: () => void; onRemoved: (status: Settings['tmdbKey']) => void }) {
+  const [removing, setRemoving] = useState(false)
+  const remove = async () => {
+    const saved = await api<Settings>('/settings/tmdb-key', { method: 'DELETE' })
+    onRemoved(saved.tmdbKey)
+  }
+
+  return (
+    <section className="box">
+      <h2>People search in Halo</h2>
+      <Setting label="TMDB key" hint="Finds actors and directors, and opens IMDb links.">
+        <span className="row" style={{ gap: 10 }}>
+          <span className="chip ok"><span className="dot" />Working</span>
+          <button type="button" className="btn small" onClick={onReplace}>Replace</button>
+          <button type="button" className="link-btn danger" onClick={() => setRemoving(true)}>Remove</button>
+        </span>
+      </Setting>
+      {removing && (
+        <Confirm title="Remove TMDB key" text="People search and IMDb links stop working in Halo for everyone on this server." action="Remove key"
+          onConfirm={remove} onClose={() => setRemoving(false)} />
+      )}
+    </section>
+  )
+}
+
+function TmdbKeyForm({ status, onSaved, onCancel }: { status: Settings['tmdbKey']; onSaved: (status: Settings['tmdbKey']) => void; onCancel?: () => void }) {
+  const [key, setKey] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(status === 'refused' ? TMDB_KEY_REFUSED : null)
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    setError(null)
+    setBusy(true)
+    try {
+      const saved = await api<Settings>('/settings/tmdb-key', { method: 'PUT', body: { key: key.trim() } })
+      onSaved(saved.tmdbKey)
+    } catch (err) {
+      setError(errorText(err))
+      setBusy(false)
+    }
+  }
+
+  const hint = (
+    <>
+      Finds actors and directors, and opens IMDb links.{' '}
+      <a href={TMDB_KEY_PAGE} target="_blank" rel="noopener noreferrer">Get a free key <I.External size={12} /></a>
+    </>
+  )
+  return (
+    <form className="box" onSubmit={save}>
+      <h2>People search in Halo</h2>
+      <Setting label="TMDB key" hint={hint} htmlFor="s-tmdb">
+        <input id="s-tmdb" className="input" type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="Paste your key" autoComplete="off" required />
+      </Setting>
+      <Footer error={error} savedAt={null}>
+        {onCancel && <button type="button" className="btn" onClick={onCancel} disabled={busy}>Cancel</button>}
+        <button type="submit" className="btn primary" disabled={busy}>{busy ? 'Checking…' : 'Save'}</button>
+      </Footer>
+    </form>
+  )
+}
+
 export function PasswordBox() {
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
@@ -190,6 +276,7 @@ export function SettingsPage() {
         <div className="form" style={{ gap: 20 }}>
           <ServerBox settings={data} />
           <ScanningBox settings={data} />
+          <PeopleSearchBox settings={data} />
           <PasswordBox />
           <AboutBox settings={data} />
 

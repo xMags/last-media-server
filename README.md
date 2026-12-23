@@ -34,7 +34,8 @@ link.
 - **Keys** for apps that don't sign in (Last Music Player, Subsonic apps, Halo
   without an account): revocable, one per device.
 - **No accounts needed elsewhere**: metadata comes from tags, local files and
-  a free public catalogue. A TMDB key is optional.
+  a free public catalogue. Your own free TMDB key is optional and adds people
+  search and IMDb links in Halo.
 
 Not included, by design: playback in the browser, transcoding, photos and
 books.
@@ -85,6 +86,7 @@ one; its settings stay for when you switch back.
 - A Cloudflare Tunnel token is stored encrypted with the server's secret and
   is never sent back to the browser. An outside address is used only after
   the server proves, with a signed challenge, that it reaches this server.
+- Your TMDB key is stored the same way, encrypted and never sent back.
 
 ## Development
 
@@ -105,3 +107,5 @@ and React), `packages/protocol` (shared types), `docker/`.
 ## Licence
 
 AGPL-3.0-only. See [LICENSE](LICENSE).
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.

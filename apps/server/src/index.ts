@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import http from 'node:http'
 import { createRequestListener } from './app.js'
+import { safeFetch } from './halo/core/safeFetch.js'
 import { ownerExists } from './admin/setup.js'
 import { loadOrCreateSecret } from './auth/secret.js'
 import { SetupCode } from './auth/setupCode.js'
@@ -21,6 +22,7 @@ import { TunnelRunner } from './outside/tunnel.js'
 import { ArtworkCache } from './metadata/artwork.js'
 import { createFfmpegStillMaker, VideoStills } from './media/stills.js'
 import { createCinemeta } from './metadata/cinemeta.js'
+import { TmdbKey } from './metadata/tmdbKey.js'
 import { createLogger } from './log.js'
 import { SignInService } from './oidc/service.js'
 import { VERSION } from './version.js'
@@ -51,6 +53,7 @@ function main(): void {
     metadata,
     artwork,
     stills,
+    tmdb: new TmdbKey({ db: database.db, secret, log, fetch: safeFetch }),
     links: new LinkedServices({ db: database.db, secret, log, now }),
     passwordSignIn,
     oidc: new SignInService({ db: database.db, secret, configDir: env.configDir, log, signIn: passwordSignIn }),

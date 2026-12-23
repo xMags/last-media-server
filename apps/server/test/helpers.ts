@@ -22,6 +22,7 @@ import { SignInService } from '../src/oidc/service.js'
 import { OutsideAccess } from '../src/outside/service.js'
 import { TunnelRunner } from '../src/outside/tunnel.js'
 import { type MetadataProvider, noMetadata } from '../src/metadata/provider.js'
+import { TmdbKey } from '../src/metadata/tmdbKey.js'
 
 const cleanups: Array<() => void> = []
 afterEach(() => {
@@ -36,7 +37,7 @@ export const SETUP_CODE = 'ABCD2345'
 /** Test responses: JSON bodies are loosely typed, the assertions check their shape. */
 export type TestResponse = Omit<Response, 'json'> & { json(): Promise<any> }
 
-export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike; outsideFetch?: typeof fetch; tunnelSpawn?: TunnelSpawn; stillMaker?: StillMaker } = {}) {
+export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike; outsideFetch?: typeof fetch; tmdbFetch?: typeof fetch; tunnelSpawn?: TunnelSpawn; stillMaker?: StillMaker } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lms-test-'))
   const mediaRoot = path.join(dir, 'media')
   fs.mkdirSync(mediaRoot)
@@ -64,6 +65,7 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
     metadata,
     artwork,
     stills,
+    tmdb: new TmdbKey({ db: database.db, secret, log: silentLogger, fetch: opts.tmdbFetch ?? (async () => { throw new Error('No TMDB in this test') }) }),
     links: new LinkedServices({ db: database.db, secret, log: silentLogger, now, fetch: opts.fetch }),
     passwordSignIn,
     oidc: new SignInService({ db: database.db, secret, configDir: dir, log: silentLogger, signIn: passwordSignIn }),

@@ -12,6 +12,7 @@ import type { Logger } from './log.js'
 import type { ArtworkCache } from './metadata/artwork.js'
 import type { VideoStills } from './media/stills.js'
 import type { MetadataProvider } from './metadata/provider.js'
+import type { TmdbKey } from './metadata/tmdbKey.js'
 import type { PasswordSignIn } from './auth/passwordSignIn.js'
 import type { SignInService } from './oidc/service.js'
 import type { OutsideAccess } from './outside/service.js'
@@ -26,6 +27,8 @@ export interface AppDeps {
   now: () => Date
   scanner: Scanner
   metadata: MetadataProvider
+  /** The owner's TMDB key, for people search and link lookups in Halo. */
+  tmdb: TmdbKey
   /** Local copies of catalogue artwork in the config folder. */
   artwork: ArtworkCache
   /** Pictures from the video itself for titles without catalogue artwork. */
