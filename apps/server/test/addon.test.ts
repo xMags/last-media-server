@@ -1,6 +1,9 @@
+import { like } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { parseId } from '../src/surfaces/addon.js'
+import { mediaFiles } from '../src/db/schema.js'
+import { parseFfprobe } from '../src/library/probe.js'
 import { setupLibraries, writeFile } from './fixtures.js'
 
 /**
@@ -156,6 +159,33 @@ describe('Halo add-on', () => {
     expect((await row())[0]).toBe('Glass Coast')
     await add('tv/Northbound/Season 02/Northbound.S02E09.mkv')
     expect((await row())[0]).toBe('Northbound')
+  })
+
+  it('reads a file again that an older version stored with less detail, keeping a match made by hand', async () => {
+    const picture = { codec_type: 'video', codec_name: 'hevc', width: 3840, height: 2160, pix_fmt: 'yuv420p10le', color_transfer: 'smpte2084' }
+    let reads = 0
+    const prober = async () => {
+      reads++
+      return parseFfprobe(JSON.stringify({ format: { duration: '60' }, streams: [picture] }))
+    }
+    const { s, cookie, movies } = await setupLibraries({ prober })
+    const db = s.deps.db
+    const older = { durationSec: 60, container: null, video: { codec: 'hevc', width: 3840, height: 2160, hdr: true }, audio: [], subtitles: [] }
+    const film = like(mediaFiles.path, '%Long Harbour%')
+    db.update(mediaFiles).set({ probe: JSON.stringify(older), manual: true }).where(film).run()
+    const scan = async () => {
+      reads = 0
+      await s.request(`/api/libraries/${movies.id}/scan`, { method: 'POST', body: {}, cookie })
+      await s.deps.scanner.whenIdle()
+      return reads
+    }
+
+    expect(await scan()).toBe(1)
+    const stored = db.select().from(mediaFiles).where(film).get()!
+    expect(JSON.parse(stored.probe!).video.dynamicRange).toBe('HDR10')
+    expect(stored.manual).toBe(true)
+    // Once is enough.
+    expect(await scan()).toBe(0)
   })
 
   it('builds links from the address the app used, trusting proxy headers only behind a proxy', async () => {

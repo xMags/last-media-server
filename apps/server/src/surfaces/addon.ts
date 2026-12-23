@@ -8,7 +8,7 @@ import { resolveKey } from '../auth/keys.js'
 import { getSetting } from '../config/settings.js'
 import { type AppDeps, forwardedTrusted } from '../context.js'
 import { episodes, libraries, mediaFiles, subtitles, titles } from '../db/schema.js'
-import { type ProbeInfo, qualityLabel } from '../library/probe.js'
+import { type ProbeInfo, audioTrackLabel, pictureLabel, qualityLabel } from '../library/probe.js'
 import { catalogExtraProblem } from '../links/service.js'
 import { linkToken } from '../media/signing.js'
 import { stillSourceFor } from '../media/stills.js'
@@ -351,13 +351,15 @@ export function addonRoutes(deps: AppDeps) {
     const streams = files.map((f) => {
       const probe = f.probe ? (JSON.parse(f.probe) as ProbeInfo) : null
       const quality = qualityLabel(probe)
-      const audio = probe?.audio.map((x) => [x.lang?.toUpperCase(), x.codec.toUpperCase()].filter(Boolean).join(' ')).join(', ')
+      const picture = pictureLabel(probe)
+      const audio = probe?.audio.map(audioTrackLabel).join(', ')
       return {
         url: `${origin}/media/f/${f.publicId}/${linkToken(deps.secret, 'f', f.publicId, a.key.publicId)}/${linkName(f.path)}`,
         // "Instant": the file is served as it is, with no download first. Apps such as
         // Halo read that word to label and rank a source as starting at once.
-        name: `${name}\n${quality ? `${quality.split(' · ')[0]} · ` : ''}Instant`,
-        title: [path.basename(f.path), [formatBytes(f.size), quality, audio].filter(Boolean).join(' · ')].join('\n'),
+        name: `${name}\n${picture ? `${picture} · ` : ''}Instant`,
+        // The size comes last: Halo takes the first "5.1" it finds for the speaker layout, and a file can be 5.1 GB.
+        title: [path.basename(f.path), [quality, audio, formatBytes(f.size)].filter(Boolean).join(' · ')].join('\n'),
         subtitles: subtitleList(origin, a.key.publicId, [f.id]),
         behaviorHints: {
           filename: path.basename(f.path),

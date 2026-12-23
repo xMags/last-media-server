@@ -19,7 +19,7 @@ import {
   parseMovie,
   parseSubtitleTags,
 } from './parse.js'
-import type { Prober } from './probe.js'
+import { type Prober, isCurrentProbe } from './probe.js'
 import { walkFiles } from './walk.js'
 
 export const NO_MATCH = 'No match found'
@@ -218,8 +218,9 @@ export class Scanner {
     const existing = db.select().from(mediaFiles).where(eq(mediaFiles.path, file)).get()
     const unchanged = existing && existing.libraryId === lib.id && existing.size === st.size && existing.mtimeMs === Math.floor(st.mtimeMs)
     if (unchanged) {
-      db.update(mediaFiles).set({ seenAt: gen }).where(eq(mediaFiles.id, existing.id)).run()
-      return existing.id
+      const probe = await this.currentProbe(file, existing.probe)
+      const kept = db.update(mediaFiles).set({ seenAt: gen, probe }).where(eq(mediaFiles.id, existing.id)).run()
+      return kept.changes ? existing.id : null
     }
 
     const probe = await this.deps.prober(file)
@@ -257,6 +258,13 @@ export class Scanner {
       .returning({ id: mediaFiles.id })
       .get()
     return row.id
+  }
+
+  /** What is stored about an unchanged file, read again when an older version of the server read less from it. */
+  private async currentProbe(file: string, stored: string | null): Promise<string | null> {
+    if (isCurrentProbe(stored)) return stored
+    const probe = await this.deps.prober(file)
+    return probe ? JSON.stringify(probe) : stored
   }
 
   private matchVideo(lib: LibraryRow, folderRoot: string, file: string) {
