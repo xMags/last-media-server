@@ -1,9 +1,10 @@
 # Last Media Server
 
 > [!WARNING]
-> **Not ready for use yet.** Last Media Server is under active development.
-> Features, settings and the database can change without notice, and there is
-> no published release or Docker image. Don't rely on it for your library yet.
+> **Early Alpha - Security not tested.** Features, settings and the database can
+> change without notice, and there is no published release or Docker image.
+> Don't rely on it for your library yet, and be careful about opening it to the
+> internet.
 
 A self-hosted media server for your own films, TV and music. Run it with one
 Docker command, manage it from your browser, and play your library in Halo,
