@@ -5,7 +5,7 @@ import { setSettings } from '../src/config/settings.js'
 import { accessKeys, linkedServices, users } from '../src/db/schema.js'
 import { haloRoutes } from '../src/halo/routes.js'
 import { HALO_CLIENT_ID } from '../src/oidc/service.js'
-import { setupLibraries } from './fixtures.js'
+import { setupLibraries, writeFile } from './fixtures.js'
 import type { TestResponse } from './helpers.js'
 
 const CINEMETA_MANIFEST = {
@@ -27,8 +27,8 @@ const LINKED_STREAMS = {
   catalogs: [],
 }
 
-async function setup() {
-  const ctx = await setupLibraries()
+async function setup(opts: Parameters<typeof setupLibraries>[0] = {}) {
+  const ctx = await setupLibraries(opts)
   const { s, cookie } = ctx
   const db = s.deps.db
   const member = await (await s.request('/api/users', { body: { name: 'Riya' }, cookie })).json()
@@ -61,6 +61,10 @@ async function setup() {
       return Response.json({ streams: [{ url: 'https://cdn.test/harbour-1080p.mkv', name: '1080p', behaviorHints: { filename: 'The.Long.Harbour.2019.1080p.mkv', videoSize: 2_000_000_000 } }] })
     }
     if (url.startsWith('https://cinemeta.test/meta/movie/tt1111111')) return Response.json({ meta: { id: 'tt1111111', type: 'movie', name: 'The Long Harbour', runtime: '100 min' } })
+    if (url.startsWith('https://cinemeta.test/meta/series/tt2222222')) {
+      const videos = [8, 9].map((episode) => ({ id: `tt2222222:2:${episode}`, title: `Ep ${episode}`, season: 2, episode }))
+      return Response.json({ meta: { id: 'tt2222222', type: 'series', name: 'Northbound', videos } })
+    }
     return Response.json({}, { status: 404 })
   }) as typeof fetch
   const memberAsked: string[] = []
@@ -162,6 +166,47 @@ describe('Halo account API', () => {
     expect(body.results[1].streams[0].url).toBe('https://cdn.test/harbour-1080p.mkv')
     expect((await call('/streams?type=movie&videoId=tt1111111&ownAddons=server', { bearer: await token() })).status).toBe(400)
     expect((await call('/streams?type=movie&videoId=tt1111111&lineMbps=-1', { bearer: await token() })).status).toBe(400)
+  })
+
+  describe('playing the next episode', () => {
+    /** Files named `… 1080p.mkv` have that picture height. */
+    const prober = async (path: string) => {
+      const height = Number(/ (\d+)p\.mkv$/.exec(path)?.[1] ?? 0)
+      return height ? { durationSec: 60, container: null, video: { codec: 'h264', width: 0, height, hdr: false }, audio: [], subtitles: [] } : null
+    }
+    const withEpisodes = async (...names: string[]) => {
+      const ctx = await setup({ prober })
+      for (const name of names) writeFile(ctx.root, `tv/Northbound/Season 02/Northbound.${name}.mkv`)
+      await ctx.s.request(`/api/libraries/${ctx.shows.id}/scan`, { method: 'POST', body: {}, cookie: ctx.cookie })
+      await ctx.s.deps.scanner.whenIdle()
+      const bearer = await ctx.token()
+      const get = async (path: string) => (await ctx.call(path, { bearer })).json()
+
+      const { results } = await get('/streams?type=series&videoId=tt2222222:2:8')
+      const groupOf = (picture: string) =>
+        results[0].streams.find((x: { name: string }) => x.name.includes(picture)).behaviorHints.bingeGroup as string
+      const next = (picture: string, addon = 'lms-files') =>
+        get(`/next-episode?type=series&metaId=tt2222222&videoId=tt2222222:2:8&addon=${addon}&bingeGroup=${encodeURIComponent(groupOf(picture))}`)
+      return { next }
+    }
+
+    it('carries on when the next file is in another quality', async () => {
+      const { next } = await withEpisodes('S02E08 1080p', 'S02E09 720p')
+      const { video, stream } = await next('1080p')
+      expect(video.id).toBe('tt2222222:2:9')
+      expect(stream.name).toContain('720p')
+    })
+
+    it('stays with the watched copy, or takes the closest one', async () => {
+      const both = await withEpisodes('S02E08 2160p', 'S02E08 1080p', 'S02E09 2160p', 'S02E09 1080p')
+      expect((await both.next('1080p')).stream.name).toContain('1080p')
+      expect((await both.next('2160p')).stream.name).toContain('2160p')
+
+      const one = await withEpisodes('S02E08 2160p', 'S02E08 1080p', 'S02E09 720p')
+      expect((await one.next('1080p')).stream.name).toContain('720p')
+      // Another add-on's source is never replaced with a file of this server.
+      expect((await one.next('1080p', 'L1nkStreams00002')).stream).toBeNull()
+    })
   })
 
   it('describes catalogue titles from the linked catalogue and the server titles from the files', async () => {

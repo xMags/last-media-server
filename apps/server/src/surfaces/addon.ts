@@ -14,6 +14,7 @@ import { linkToken } from '../media/signing.js'
 import { stillSourceFor } from '../media/stills.js'
 import { VERSION } from '../version.js'
 import { formatBytes, likePattern, linkName, publicOrigin, serverId } from './common.js'
+import { bingeGroup, episodesIn, hasEpisodeCopies } from './nextEpisode.js'
 
 /**
  * Stremio add-on protocol for Halo. The key is the first path segment, as the
@@ -283,10 +284,9 @@ export function addonRoutes(deps: AppDeps) {
     /** Episode key to its length in seconds; a file holding several episodes is shared out evenly. */
     const have = new Map<string, number>()
     for (const f of files) {
-      if (f.season === null || f.episode === null) continue
-      const last = Math.min(f.episodeEnd ?? f.episode, f.episode + 49)
-      const share = (probedSeconds(f.probe) ?? 0) / (last - f.episode + 1)
-      for (let e = f.episode; e <= last; e++) {
+      const held = episodesIn(f)
+      const share = (probedSeconds(f.probe) ?? 0) / held.length
+      for (const e of held) {
         const k = `${f.season}:${e}`
         have.set(k, Math.max(have.get(k) ?? 0, share))
       }
@@ -324,6 +324,18 @@ export function addonRoutes(deps: AppDeps) {
     return db.select().from(mediaFiles).where(and(...conds)).orderBy(desc(mediaFiles.size)).all()
   }
 
+  /** Whether the show these files belong to has several copies of any episode. */
+  const showHasCopies = (files: ReadonlyArray<typeof mediaFiles.$inferSelect>) => {
+    const titleIds = [...new Set(files.flatMap((f) => f.titleId ?? []))]
+    if (!titleIds.length) return false
+    const all = db
+      .select({ season: mediaFiles.season, episode: mediaFiles.episode, episodeEnd: mediaFiles.episodeEnd })
+      .from(mediaFiles)
+      .where(and(inArray(mediaFiles.titleId, titleIds), ne(mediaFiles.status, 'ignored')))
+      .all()
+    return hasEpisodeCopies(all)
+  }
+
   const subtitleList = (origin: string, keyPublicId: string, fileIds: number[]) => {
     if (!fileIds.length) return []
     return db
@@ -348,6 +360,7 @@ export function addonRoutes(deps: AppDeps) {
     const origin = publicOrigin(c, forwardedTrusted(c, deps))
     const sid = serverId(deps.secret)
     const name = getSetting(db, 'serverName')
+    const hasCopies = showHasCopies(files)
     const streams = files.map((f) => {
       const probe = f.probe ? (JSON.parse(f.probe) as ProbeInfo) : null
       const quality = qualityLabel(probe)
@@ -364,7 +377,7 @@ export function addonRoutes(deps: AppDeps) {
         behaviorHints: {
           filename: path.basename(f.path),
           videoSize: f.size,
-          bingeGroup: `lms-${sid}-${quality ?? 'file'}`,
+          bingeGroup: bingeGroup(sid, picture, hasCopies),
           notWebReady: true,
         },
       }

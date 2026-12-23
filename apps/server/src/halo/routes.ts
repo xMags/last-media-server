@@ -7,6 +7,7 @@ import { haloAddons, haloLibrary, haloSettings, haloWatchStates } from '../db/sc
 import { fetchJson } from '../links/http.js'
 import { addonRoutes, type OwnFilesOnly } from '../surfaces/addon.js'
 import { publicOrigin } from '../surfaces/common.js'
+import { closestCopy } from '../surfaces/nextEpisode.js'
 import { haloAccessKey } from './accountKey.js'
 import { HALO_CLIENT_ID, HALO_SCOPES, SignInService, requestOrigin } from '../oidc/service.js'
 import { HaloAuth, type HaloAuthVariables, type HaloUser } from './auth.js'
@@ -510,7 +511,13 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
     if (!r) return c.json({ error: OWN_ADDONS_PROBLEM }, 400)
     const result = await resolveNextEpisode(r.addons, { type, metaId, videoId, ...(addonId !== undefined && { addonId }), ...(bingeGroup !== undefined && { bingeGroup }) }, r.ctx)
     if (!result) return c.json({ error: 'no metadata found' }, 404)
-    return c.json(result)
+
+    const isOwnFile = addonId === FILES_ADDON_ID && bingeGroup !== undefined
+    if (!isOwnFile || !result.video || result.stream) return c.json(result)
+    // No copy in the same quality: carry on with the closest one rather than stop.
+    const filesAddon = r.addons.filter((a) => a.id === FILES_ADDON_ID)
+    const own = await resolveStreams(filesAddon, type, result.video.id, r.ctx)
+    return c.json({ ...result, stream: closestCopy(own.results.flatMap((x) => x.streams), bingeGroup) })
   })
 
   authed.get('/streams', async (c) => {
