@@ -55,6 +55,21 @@ everything inside it, shows what each folder holds, and you pick library
 folders there without editing the compose file again. For several drives,
 `docker/compose.yml` shows how to mount each one.
 
+## Connect Halo
+
+[Halo](https://github.com/xMags/Halo) is a media center with native apps for
+Windows, Linux, Android and Android TV. It connects in one of two ways, both
+shown under **Connect apps** in the console:
+
+- **Sign in to this server:** in Halo, choose **Use your own server** and enter
+  `https://<your-server>/halo`, then sign in with your name and password here.
+  Your add-ons, library, progress and settings stay on this server and sync
+  between your devices. Needs Halo 2.0.0 or newer, and an https address unless
+  Halo runs on the same PC: see the next section.
+- **Without an account:** choose **Create a Halo key** and paste the address it
+  shows into Halo's add-ons. Your home network address works. The key is part
+  of that address, so treat it like a password.
+
 ## Reaching it from outside your home
 
 Open **Outside access** in the console and pick one:
