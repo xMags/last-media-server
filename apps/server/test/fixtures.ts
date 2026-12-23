@@ -27,8 +27,8 @@ export function writeFile(root: string, rel: string, bytes = 1000): string {
   return full
 }
 
-export async function setupLibraries(opts: { prober?: Prober; stillMaker?: StillMaker } = {}) {
-  const s = makeServer({ metadata: fakeMetadata, prober: opts.prober, stillMaker: opts.stillMaker })
+export async function setupLibraries(opts: { prober?: Prober; stillMaker?: StillMaker; now?: () => Date } = {}) {
+  const s = makeServer({ metadata: fakeMetadata, ...opts })
   const root = s.deps.env.mediaRoot
   writeFile(root, 'movies/The Long Harbour (2019)/The Long Harbour (2019).mkv', 5000)
   writeFile(root, 'movies/The Long Harbour (2019)/The Long Harbour (2019).en.srt', 50)

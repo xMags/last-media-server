@@ -137,6 +137,27 @@ describe('Halo add-on', () => {
     expect(languages(asked)).toEqual(languages(fromStream))
   })
 
+  it('brings a show with a new episode back to the front of its row', async () => {
+    let time = new Date('2026-01-01T00:00:00Z').getTime()
+    const ctx = await setupLibraries({ now: () => new Date((time += 1000)) })
+    const { s, root, cookie, shows } = ctx
+    const [owner] = await (await s.request('/api/users', { cookie })).json()
+    const { key } = await (await s.request('/api/keys', { body: { userId: owner.id, label: 'Halo', app: 'halo' }, cookie })).json()
+    const row = async () => (await (await s.request(`/addon/${key}/catalog/series/lib-${shows.id}.json`)).json()).metas.map((m: { name: string }) => m.name)
+    const add = async (file: string) => {
+      writeFile(root, file)
+      await s.request(`/api/libraries/${shows.id}/scan`, { method: 'POST', body: {}, cookie })
+      await s.deps.scanner.whenIdle()
+    }
+
+    await add('tv/Northbound/Season 02/Northbound.S02E08.mkv')
+    expect((await row())[0]).toBe('Northbound')
+    await add('tv/Glass Coast/Season 01/Glass.Coast.S01E01.mkv')
+    expect((await row())[0]).toBe('Glass Coast')
+    await add('tv/Northbound/Season 02/Northbound.S02E09.mkv')
+    expect((await row())[0]).toBe('Northbound')
+  })
+
   it('builds links from the address the app used, trusting proxy headers only behind a proxy', async () => {
     const { s, key, cookie } = await withKey()
     const ask = async () => (await (await s.request(`/addon/${key}/stream/movie/tt1111111.json`, { headers: { host: 'media.example.com', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.test' } })).json()).streams[0].url

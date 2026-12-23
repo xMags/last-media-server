@@ -119,6 +119,9 @@ export function addonRoutes(deps: AppDeps) {
   /** Titles that have at least one file someone can play. */
   const playable = sql`exists (select 1 from ${mediaFiles} where ${mediaFiles.titleId} = ${titles.id} and ${mediaFiles.status} != 'ignored')`
 
+  /** When a title last gained a file: a new episode brings its show back to the front of the row. */
+  const newestFileAt = sql`(select max(${mediaFiles.addedAt}) from ${mediaFiles} where ${mediaFiles.titleId} = ${titles.id} and ${mediaFiles.status} != 'ignored')`
+
   app.get('/:key/manifest.json', async (c) => {
     const a = auth(c)
     if (!a) return unauthorized(c)
@@ -212,7 +215,8 @@ export function addonRoutes(deps: AppDeps) {
     const conds = [eq(titles.libraryId, lib.id), playable]
     if (extra.search) conds.push(sql`${titles.name} LIKE ${likePattern(extra.search.slice(0, 100))} ESCAPE '\\'`)
     if (extra.genre) conds.push(sql`exists (select 1 from json_each(${titles.genres}) where value = ${extra.genre})`)
-    const rows = db.select().from(titles).where(and(...conds)).orderBy(desc(titles.addedAt), asc(titles.id)).limit(PAGE).offset(skip).all()
+    const newestFirst = desc(lib.kind === 'shows' ? newestFileAt : titles.addedAt)
+    const rows = db.select().from(titles).where(and(...conds)).orderBy(newestFirst, asc(titles.id)).limit(PAGE).offset(skip).all()
     return c.json({ metas: rows.map((t) => metaPreview(t, artFor(c, t))) })
   }
   // The last path segment keeps its `.json`, so it is stripped here.
