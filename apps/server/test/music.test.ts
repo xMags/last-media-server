@@ -201,6 +201,13 @@ describe('lyrics and tag helpers', () => {
     expect(parseLrc('just\nwords').synced).toEqual([])
   })
 
+  it('keeps the answer small for a file made to grow', () => {
+    const crafted = `${'[00:01]'.repeat(7000)}${'x'.repeat(50_000)}\n[00:02]more`
+    const { synced } = parseLrc(crafted)
+    expect(synced).toHaveLength(5000)
+    expect(Math.max(...synced.map((line) => line.text.length))).toBe(1000)
+  })
+
   it('fills missing tags from file and folder names', () => {
     const t = tagsFrom(null, path.join('Some Album', '03 - The Song.flac'))
     expect(t).toMatchObject({ title: 'The Song', artist: 'Unknown artist', album: 'Some Album' })
