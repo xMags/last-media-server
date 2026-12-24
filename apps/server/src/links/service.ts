@@ -5,10 +5,13 @@ import type { Db } from '../db/client.js'
 import { linkedServices } from '../db/schema.js'
 import type { Logger } from '../log.js'
 import { AnswerCache, type FetchLike, LinkError, type LinkRequest, type Resolve, TtlCache, fetchJson, isHomeService, openAnswer } from './http.js'
-import { type MediaRequest, relayCover, relaySong, songRequestHeaders } from './relay.js'
+import { type MediaRequest, mediaRequestHeaders, relayCover, relayMedia, relaySubtitle } from './relay.js'
+import { type RelayTarget, type RelayViewer, relayAnswer, relayStreams, relaySubtitles, withoutEmbeddedStreams } from './relayLinks.js'
 
 export const LINK_TOKEN_PURPOSE = 'link-token'
-/** How long a linked service gets to start sending a song, or to send a whole cover. */
+/** Who an add-on's streams are for: the access key they came with, and where this server is for them. */
+export type Viewer = Pick<RelayViewer, 'origin' | 'keyPublicId'>
+/** How long a linked service gets to start sending a song or video, or to send a whole cover or subtitle. */
 const MEDIA_TIMEOUT_MS = 30_000
 
 export type LinkRow = typeof linkedServices.$inferSelect
@@ -289,7 +292,7 @@ export class LinkedServices {
       for (const a of addons) {
         if (!addonServes(a.manifest, 'meta', type, id)) continue
         const res = await this.ask(a.link, metaUrl(a.link), { timeoutMs: 10_000 })
-        if (describesTitle(res)) return res
+        if (describesTitle(res)) return a.link.relayed ? { ...res, meta: withoutEmbeddedStreams(res.meta) } : res
       }
       return null
     }
@@ -385,7 +388,7 @@ export class LinkedServices {
 
   // -- Video: merged into the Halo add-on --
 
-  async addonStreams(type: string, id: string): Promise<Array<z.infer<typeof Stream> & { subtitles?: z.infer<typeof Subtitle>[] }>> {
+  async addonStreams(type: string, id: string, viewer: Viewer): Promise<Array<z.infer<typeof Stream> & { subtitles?: z.infer<typeof Subtitle>[] }>> {
     const out = await Promise.all(
       this.enabled('addon').map(async (link) => {
         const m = parseManifest(link)
@@ -394,7 +397,9 @@ export class LinkedServices {
         const cached = this.streams.get(url)
         const raw = cached ?? (await this.ask(link, url))
         if (raw && !cached) this.streams.set(url, raw)
-        return each(Stream, (raw as { streams?: unknown } | null)?.streams, 50).map((s) => ({
+        const found = (raw as { streams?: unknown } | null)?.streams
+        const streams = link.relayed && Array.isArray(found) ? relayStreams(found, this.viewerOf(link, viewer)) : found
+        return each(Stream, streams, 50).map((s) => ({
           ...s,
           name: [link.name, s.name].filter(Boolean).join('\n'),
           subtitles: each(Subtitle, s.subtitles, 200),
@@ -404,7 +409,7 @@ export class LinkedServices {
     return out.flat()
   }
 
-  async addonSubtitles(type: string, id: string, extra: Record<string, string>): Promise<z.infer<typeof Subtitle>[]> {
+  async addonSubtitles(type: string, id: string, extra: Record<string, string>, viewer: Viewer): Promise<z.infer<typeof Subtitle>[]> {
     if (catalogExtraProblem(extra)) return []
     // Rebuilt from parsed pairs, each encoded, so nothing in it can change the add-on address's path or query.
     const pairs = Object.entries(extra).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
@@ -414,10 +419,32 @@ export class LinkedServices {
         const m = parseManifest(link)
         if (!m || !addonServes(m, 'subtitles', type, id)) return []
         const raw = await this.ask(link, `${link.url}/subtitles/${encodeURIComponent(type)}/${encodeURIComponent(id)}${tail}.json`)
-        return each(Subtitle, (raw as { subtitles?: unknown } | null)?.subtitles, 200)
+        const found = (raw as { subtitles?: unknown } | null)?.subtitles
+        const subtitles = link.relayed && Array.isArray(found) ? relaySubtitles(found, this.viewerOf(link, viewer)) : found
+        return each(Subtitle, subtitles, 200)
       }),
     )
     return out.flat()
+  }
+
+  /** Any answer of a linked add-on, for an app that asks it through this server. */
+  async addonAnswer(link: LinkRow, url: string, req: LinkRequest, viewer: Viewer, doFetch?: FetchLike): Promise<unknown> {
+    const answer = await this.fetchFrom(link, url, req, doFetch)
+    return link.relayed ? relayAnswer(answer, this.viewerOf(link, viewer)) : answer
+  }
+
+  private viewerOf(link: LinkRow, viewer: Viewer): RelayViewer {
+    return { ...viewer, secret: this.deps.secret, linkPublicId: link.publicId }
+  }
+
+  /** What a relayed address leads to, passed on through this server; null when its add-on is paused or removed. */
+  async openRelayed(target: RelayTarget, request: MediaRequest): Promise<Response | null> {
+    const link = this.enabled('addon').find((l) => l.publicId === target.linkPublicId)
+    if (!link) return null
+    if (target.kind === 'video') return this.openPlayable(link, target.url, target.headers, request)
+
+    const untilDone = AbortSignal.any([AbortSignal.timeout(MEDIA_TIMEOUT_MS), request.signal])
+    return relaySubtitle(await this.openMedia(link, target.url, { accept: '*/*' }, untilDone))
   }
 
   // -- Music: merged into the Last Music Player provider --
@@ -528,17 +555,20 @@ export class LinkedServices {
   private async relaySongFrom(link: LinkRow, address: string, request: MediaRequest): Promise<Response | null> {
     // The key goes only to the server it belongs to.
     const isOwnAddress = URL.parse(address)?.origin === new URL(link.url).origin
-    const url = isOwnAddress ? withToken(address, this.token(link)) : address
+    return this.openPlayable(link, isOwnAddress ? withToken(address, this.token(link)) : address, {}, request)
+  }
 
+  /** Opens a song or video and passes it on; null when the service doesn't have it. */
+  private async openPlayable(link: LinkRow, url: string, headers: Record<string, string>, request: MediaRequest): Promise<Response | null> {
     if (request.signal.aborted) throw new LinkError('The app stopped waiting.')
-    // Both apply only until the song starts: the rest is read as it plays, and dropped by the reader when the app leaves.
+    // Both apply only until it starts: the rest is read as it plays, and dropped by the reader when the app leaves.
     const start = new AbortController()
     const giveUp = () => start.abort()
     const timer = setTimeout(giveUp, MEDIA_TIMEOUT_MS)
     request.signal.addEventListener('abort', giveUp)
     try {
-      const answer = await this.openMedia(link, url, songRequestHeaders(request), start.signal, request.method)
-      return await relaySong(answer)
+      const answer = await this.openMedia(link, url, { ...headers, ...mediaRequestHeaders(request) }, start.signal, request.method)
+      return await relayMedia(answer)
     } finally {
       clearTimeout(timer)
       request.signal.removeEventListener('abort', giveUp)
@@ -556,7 +586,7 @@ export class LinkedServices {
   }
 
   /**
-   * Opens a song or cover of a linked service. A service at home may use private addresses only
+   * Opens a file of a linked service. A service at home may use private addresses only
    * on its own host: it can be asked about any address by anyone with a key, and must not get
    * this server to open one elsewhere on the home network for them.
    */

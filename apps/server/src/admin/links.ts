@@ -32,6 +32,7 @@ const UpdateBody = z.object({
   name: z.string().trim().min(1).max(64).optional(),
   enabled: z.boolean().optional(),
   hideCatalogs: z.boolean().optional(),
+  relayed: z.boolean().optional(),
   /** A new address for the same service, e.g. after changing an add-on's settings. Checked before it's saved. */
   url: Address.optional(),
   /** A provider's new key; '' removes it. */
@@ -98,6 +99,7 @@ function toDto(row: LinkRow) {
     enabled: row.enabled,
     position: row.position,
     hideCatalogs: row.hideCatalogs,
+    relayed: row.relayed,
     /** What to show: the owner's choice, else the add-on's own. */
     logo: row.logoUrl ?? addonFacts(row)?.logo ?? null,
     customLogo: row.logoUrl !== null,
@@ -228,6 +230,10 @@ export function linkRoutes(deps: AppDeps) {
     if (body.hideCatalogs !== undefined) {
       if (row.kind !== 'addon') throw new ApiError(400, 'not_an_addon', 'Only video add-ons have catalogues.')
       changes.hideCatalogs = body.hideCatalogs
+    }
+    if (body.relayed !== undefined) {
+      if (row.kind !== 'addon') throw new ApiError(400, 'not_an_addon', 'Linked music always plays through this server.')
+      changes.relayed = body.relayed
     }
     if (body.token !== undefined) {
       if (row.kind !== 'provider') throw new ApiError(400, 'not_a_provider', "An add-on's key is part of its address. Change the address instead.")

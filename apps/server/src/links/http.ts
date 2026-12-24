@@ -15,6 +15,7 @@ import { Agent, fetch as undiciFetch } from 'undici'
 const MAX_REDIRECTS = 3
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 const PRIVATE_ADDRESS_CODE = 'EPRIVATE'
+const KEY_HEADERS = new Set(['authorization', 'cookie'])
 const DEFAULT_TIMEOUT_MS = 8000
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024
 
@@ -230,7 +231,7 @@ export async function openAnswer(url: string, req: LinkRequest & { signal: Abort
     // Keys go only to the host they were meant for, and never on from https to plain http; 303 asks for a plain GET.
     const losesEncryption = current.protocol === 'https:' && next.protocol === 'http:'
     if (next.host !== current.host || losesEncryption) {
-      headers = Object.fromEntries(Object.entries(headers).filter(([k]) => k.toLowerCase() !== 'authorization'))
+      headers = Object.fromEntries(Object.entries(headers).filter(([k]) => !KEY_HEADERS.has(k.toLowerCase())))
     }
     if (res.status === 303) {
       if (method === 'POST') method = 'GET'

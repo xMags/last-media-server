@@ -113,6 +113,8 @@ export interface LinkedService {
   position: number
   /** Add-ons: catalogues kept out of apps (off Halo's Home). */
   hideCatalogs: boolean
+  /** Add-ons: videos and subtitles pass through this server, so apps never see the add-on's links. */
+  relayed: boolean
   /** The logo to show: the owner's choice, else the add-on's own; null when there is neither. */
   logo: string | null
   customLogo: boolean

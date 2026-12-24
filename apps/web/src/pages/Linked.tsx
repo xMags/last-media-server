@@ -215,7 +215,7 @@ export function LinkedPage() {
       <header className="page-head">
         <h1>Add-ons</h1>
         <button type="button" className="btn primary" onClick={() => setAdding(true)}><I.Plus size={15} />Add add-on</button>
-        <p>Results from these add-ons appear next to your own files, for everyone. They play straight from the add-on, never through this server.</p>
+        <p>Results from these add-ons appear next to your own files, for everyone. Videos play straight from the add-on unless you turn on Play through this server. Music always plays through it.</p>
       </header>
       {(links.error || error) && <div className="notice error" role="alert">{links.error ?? error}</div>}
 
@@ -405,6 +405,7 @@ export function LinkedDetailPage({ id }: { id: string }) {
   const addon = link.kind === 'addon'
   const facts = link.addon
   const catalogs = facts?.catalogs ?? []
+  const hasMedia = facts?.resources.some((resource) => resource === 'stream' || resource === 'subtitles') ?? false
 
   return (
     <>
@@ -427,6 +428,11 @@ export function LinkedDetailPage({ id }: { id: string }) {
         {addon && catalogs.length > 0 && (
           <Setting label="Show on Home" hint={link.hideCatalogs ? 'Its catalogues stay off Home in Halo for everyone. Streams, details and subtitles still come from it.' : 'Its catalogues appear as rows on Home in Halo.'} htmlFor="svc-home">
             <input id="svc-home" type="checkbox" role="switch" className="switch" checked={!link.hideCatalogs} disabled={saving} onChange={(e) => void patch({ hideCatalogs: !e.target.checked })} />
+          </Setting>
+        )}
+        {hasMedia && (
+          <Setting label="Play through this server" hint={link.relayed ? "Apps never see its links. Its videos use this server's internet connection." : 'Videos play straight from the add-on. Turn on if its address has a personal key: apps can see that key in its links.'} htmlFor="svc-relay">
+            <input id="svc-relay" type="checkbox" role="switch" className="switch" checked={link.relayed} disabled={saving} onChange={(e) => void patch({ relayed: e.target.checked })} />
           </Setting>
         )}
         <NameSetting link={link} onSaved={reload} />

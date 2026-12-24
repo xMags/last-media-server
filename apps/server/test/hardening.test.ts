@@ -383,7 +383,7 @@ describe('where a linked service was when it was linked', () => {
 
     const s = makeServer({ resolve })
     s.deps.db.insert(linkedServices).values({ publicId: 'L1nkHome00000001', kind: 'addon', name: 'Home', url, manifest: JSON.stringify(MANIFEST), onHomeNetwork, createdAt: new Date() }).run()
-    const streams = await s.deps.links.addonStreams('movie', 'tt1111111')
+    const streams = await s.deps.links.addonStreams('movie', 'tt1111111', { origin: 'http://lms.test', keyPublicId: 'k' })
     addon.close()
     return { asked, streams, saved: s.deps.db.select().from(linkedServices).get()! }
   }

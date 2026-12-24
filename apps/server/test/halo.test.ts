@@ -254,6 +254,17 @@ describe('Halo account API', () => {
     expect((await call('/streams?type=movie&videoId=tt1111111&lineMbps=-1', { bearer: await token() })).status).toBe(400)
   })
 
+  it('hides the addresses of an add-on that plays through this server', async () => {
+    const { s, call, token, cookie } = await setup()
+    await s.request('/api/links/L1nkStreams00002', { method: 'PATCH', body: { relayed: true }, cookie })
+    const res = await call('/streams?type=movie&videoId=tt1111111&ownAddons=device', { bearer: await token() })
+    const text = await res.text()
+    expect(text).not.toContain('cdn.test')
+    const [stream] = JSON.parse(text).results[1].streams
+    expect(stream.url).toMatch(/^http:\/\/lms\.test\/media\/x\/.+\/video\.mkv$/)
+    expect(stream.behaviorHints).toMatchObject({ filename: 'The.Long.Harbour.2019.1080p.mkv', videoSize: 2_000_000_000 })
+  })
+
   describe('playing the next episode', () => {
     /** Files named `… 1080p.mkv` have that picture height. */
     const prober = async (path: string) => {

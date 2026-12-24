@@ -4,7 +4,7 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { makeServer } from './helpers.js'
 
-/** Linked music passed on by this server, over real connections: links/relay.ts. */
+/** Linked music and videos passed on by this server, over real connections: links/relay.ts. */
 
 const KEY = 'linked-secret'
 const SONG = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251))
@@ -271,5 +271,103 @@ describe('covers of a linked service', () => {
     expect((await cover('/v1/artwork/none')).status).toBe(404)
     expect((await cover('/v1/search')).status).toBe(404)
     expect((await cover('/v1/artwork/../search')).status).toBe(404)
+  })
+})
+
+describe('an add-on that plays through this server', () => {
+  const PERSONAL = 'personal-key-0123456789abcdef'
+
+  /** A video add-on with the owner's key in every address, as the ones for paid services have. */
+  async function setupAddon() {
+    const played: http.IncomingHttpHeaders[] = []
+    const addon = await serve((req, res) => {
+      const json = (body: object) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+      const { pathname } = new URL(req.url!, 'http://x')
+      const base = `${addon}/${PERSONAL}`
+      if (pathname === `/${PERSONAL}/manifest.json`) return json({ id: 'org.films', name: 'Films', types: ['movie'], idPrefixes: ['tt'], resources: ['stream', 'subtitles'] })
+      if (pathname === `/${PERSONAL}/subtitles/movie/tt0000001.json`) return json({ subtitles: [{ id: `${base}/en.vtt`, url: `${base}/en.vtt`, lang: 'eng' }] })
+      if (pathname === `/${PERSONAL}/stream/movie/tt0000001.json`) {
+        const proxyHeaders = { request: { Referer: 'https://films.test/', 'X-Pass': 'p', Range: 'bytes=0-1', Host: 'x' } }
+        return json({
+          streams: [
+            { url: `${base}/Film.2020.1080p.mkv`, name: 'Films 1080p', subtitles: [{ id: '1', url: `${base}/en.srt`, lang: 'eng' }], behaviorHints: { bingeGroup: 'g', proxyHeaders } },
+            { url: `${base}/live.m3u8`, name: 'Playlist' },
+          ],
+        })
+      }
+      if (pathname.endsWith('.srt') || pathname.endsWith('.vtt')) return res.writeHead(200, { 'content-type': 'text/html' }).end('1\n00:00:01 --> 00:00:02\nHello')
+      played.push(req.headers)
+      res.setHeader('content-disposition', `attachment; filename="${PERSONAL}"`)
+      return sendSong(req, res)
+    })
+
+    const s = makeServer()
+    const cookie = await s.claim()
+    const [owner] = await (await s.request('/api/users', { cookie })).json()
+    const key = await (await s.request('/api/keys', { body: { userId: owner.id, label: 'TV', app: 'halo' }, cookie })).json()
+    const link = await (await s.request('/api/links', { body: { url: `${addon}/${PERSONAL}/manifest.json` }, cookie })).json()
+    const origin = await s.listen()
+    const change = (body: object) => s.request(`/api/links/${link.id}`, { method: 'PATCH', body, cookie })
+    const ask = async (resource: string) => (await (await s.request(`/addon/${key.key}/${resource}/movie/tt0000001.json`, { headers: { host: new URL(origin).host } })).json())
+    const streams = async () => (await ask('stream')).streams
+    const subtitles = async () => (await ask('subtitles')).subtitles
+    return { s, cookie, key, link, origin, played, change, streams, subtitles }
+  }
+
+  it("hands out the add-on's own addresses until the owner turns it on", async () => {
+    const { link, streams } = await setupAddon()
+    expect(link.relayed).toBe(false)
+    expect((await streams())[0].url).toContain(PERSONAL)
+  })
+
+  it('plays without showing apps where from', async () => {
+    const { origin, played, change, streams, subtitles } = await setupAddon()
+    expect(await (await change({ relayed: true })).json()).toMatchObject({ relayed: true })
+    const found = await streams()
+    expect(JSON.stringify([found, await subtitles()])).not.toContain(PERSONAL)
+    expect(found).toHaveLength(1)
+    expect(found[0]).toMatchObject({ name: 'Films\nFilms 1080p', behaviorHints: { filename: 'Film.2020.1080p.mkv', bingeGroup: 'g' } })
+    expect(found[0].behaviorHints.proxyHeaders).toBeUndefined()
+    expect(found[0].url.startsWith(`${origin}/media/x/`)).toBe(true)
+    expect(found[0].url.endsWith('/video.mkv')).toBe(true)
+
+    const part = await fetch(found[0].url, { headers: { range: 'bytes=10-19' } })
+    expect([part.status, part.headers.get('content-range')]).toEqual([206, 'bytes 10-19/5000'])
+    expect(Buffer.from(await part.arrayBuffer()).equals(SONG.subarray(10, 20))).toBe(true)
+    expect(JSON.stringify([...part.headers])).not.toContain(PERSONAL)
+    // What the add-on wants sent along is, except what is this server's to say.
+    expect(played.at(-1)).toMatchObject({ referer: 'https://films.test/', 'x-pass': 'p', range: 'bytes=10-19' })
+    expect(played.at(-1)!.host).toContain('127.0.0.1')
+  })
+
+  it('passes its subtitles on, never as a page', async () => {
+    const { change, streams, subtitles } = await setupAddon()
+    await change({ relayed: true })
+    const [alone] = await subtitles()
+    const [withStream] = (await streams())[0].subtitles
+    for (const subtitle of [alone, withStream]) {
+      const res = await fetch(subtitle.url)
+      expect(await res.text()).toContain('Hello')
+      expect(res.headers.get('content-type')).toBe('application/octet-stream')
+      expect(res.headers.get('access-control-allow-origin')).toBe('*')
+    }
+    expect(alone.url.endsWith('/subtitle.vtt')).toBe(true)
+  })
+
+  it('stops with the key, the add-on, or a changed address', async () => {
+    const { s, cookie, key, change, streams, origin } = await setupAddon()
+    await change({ relayed: true })
+    const [{ url }] = await streams()
+    expect((await fetch(url, { method: 'HEAD' })).status).toBe(200)
+    const [, , , , , target] = url.split('/') as string[]
+    const changed = `${target!.slice(0, -2)}${target!.endsWith('AA') ? 'BB' : 'AA'}`
+    expect((await fetch(`${origin}/media/x/${changed}/video.mkv`)).status).toBe(403)
+
+    await change({ enabled: false })
+    expect((await fetch(url)).status).toBe(404)
+    await change({ enabled: true })
+    expect((await fetch(url, { method: 'HEAD' })).status).toBe(200)
+    await s.request(`/api/keys/${key.id}`, { method: 'DELETE', cookie })
+    expect((await fetch(url)).status).toBe(403)
   })
 })

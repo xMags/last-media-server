@@ -325,8 +325,8 @@ export const tracks = sqliteTable(
 
 /**
  * Other servers the owner links by address. Their results are merged into
- * ours. Videos play straight from them; music is passed on by this server
- * (links/relay.ts).
+ * ours. Music is passed on by this server (links/relay.ts); videos play
+ * straight from the add-on unless the owner has them passed on too.
  */
 export const LINK_KINDS = ['addon', 'provider'] as const
 export const linkedServices = sqliteTable('linked_services', {
@@ -345,6 +345,8 @@ export const linkedServices = sqliteTable('linked_services', {
   position: integer('position').notNull().default(0),
   /** Add-ons: keep their catalogues out of apps (rows on Halo's Home) while still asking them for the rest. */
   hideCatalogs: integer('hide_catalogs', { mode: 'boolean' }).notNull().default(false),
+  /** Add-ons: videos and subtitles are passed on by this server, so apps never see the add-on's links (links/relayLinks.ts). */
+  relayed: integer('relayed', { mode: 'boolean' }).notNull().default(false),
   /** Whether it was on the home network when linked; only then may requests to it reach private addresses. Null until known. */
   onHomeNetwork: integer('on_home_network', { mode: 'boolean' }),
   /** The owner's logo address, for a service whose manifest has none (or a worse one). Shown in the console and Halo. */

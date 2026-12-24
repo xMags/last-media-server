@@ -1,0 +1,1 @@
+ALTER TABLE `linked_services` ADD `relayed` integer DEFAULT false NOT NULL;

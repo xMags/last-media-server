@@ -393,9 +393,9 @@ export function addonRoutes(deps: AppDeps) {
         },
       }
     })
-    // Linked add-ons come after the owner's own files; their addresses are passed through as given.
+    // Linked add-ons come after the owner's own files.
     // `lms:` ids are this server's own; no other service could know them.
-    const linked = rawId.startsWith('lms:') || ownFilesOnly(c) ? [] : await deps.links.addonStreams(type, rawId)
+    const linked = rawId.startsWith('lms:') || ownFilesOnly(c) ? [] : await deps.links.addonStreams(type, rawId, { origin, keyPublicId: a.key.publicId })
     return c.json({ streams: [...streams, ...linked] })
   })
 
@@ -405,8 +405,9 @@ export function addonRoutes(deps: AppDeps) {
     const type = c.req.param('type') as StremioType
     const rawId = (c.req.param('id') ?? '').replace(/\.json$/, '')
     const files = filesFor(a.libIds, type, rawId)
-    const own = subtitleList(publicOrigin(c, forwardedTrusted(c, deps)), a.key.publicId, files.map((f) => f.id))
-    const linked = rawId.startsWith('lms:') || ownFilesOnly(c) ? [] : await deps.links.addonSubtitles(type, rawId, parseExtra(rawExtra(c)))
+    const origin = publicOrigin(c, forwardedTrusted(c, deps))
+    const own = subtitleList(origin, a.key.publicId, files.map((f) => f.id))
+    const linked = rawId.startsWith('lms:') || ownFilesOnly(c) ? [] : await deps.links.addonSubtitles(type, rawId, parseExtra(rawExtra(c)), { origin, keyPublicId: a.key.publicId })
     return c.json({ subtitles: [...own, ...linked] })
   }
   /**

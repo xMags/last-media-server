@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { FixedWindowLimiter } from '../auth/rateLimit.js'
 import { type AppDeps, forwardedTrusted } from '../context.js'
 import { haloAddons, haloLibrary, haloSettings, haloWatchStates } from '../db/schema.js'
-import type { LinkRow } from '../links/service.js'
+import type { LinkRow, Viewer } from '../links/service.js'
 import { addonRoutes, type OwnFilesOnly } from '../surfaces/addon.js'
 import { publicOrigin } from '../surfaces/common.js'
 import { closestCopy } from '../surfaces/nextEpisode.js'
@@ -185,10 +185,9 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
   const files = new Hono().route('/addon', addonRoutes(deps))
 
   /** Linked add-ons are the owner's: they may be on the home network, so they go through the links fetch, not the guarded one. */
-  const linkedFetch = async (link: LinkRow, url: string): Promise<Response> => {
+  const linkedFetch = async (link: LinkRow, url: string, viewer: Viewer): Promise<Response> => {
     const limits = { timeoutMs: RESOLVE_TIMEOUT_MS, maxBytes: MAX_ANSWER_BYTES }
-    const body = await deps.links.fetchFrom(link, url, limits, options.linkFetch)
-    return Response.json(body)
+    return Response.json(await deps.links.addonAnswer(link, url, limits, viewer, options.linkFetch))
   }
 
   /**
@@ -197,8 +196,9 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
    * links fetch, anything else (members' own) through Halo's guarded fetch.
    */
   const everyone = async (c: Context, user: HaloUser): Promise<{ global: Effective[]; ctx: ResolveContext }> => {
-    const { key } = haloAccessKey(db, deps.secret, user.rowId, deps.now())
-    const filesBase = `${publicOrigin(c, forwardedTrusted(c, deps))}/addon/${key}`
+    const { key, publicId: keyPublicId } = haloAccessKey(db, deps.secret, user.rowId, deps.now())
+    const origin = publicOrigin(c, forwardedTrusted(c, deps))
+    const filesBase = `${origin}/addon/${key}`
     const linked = deps.links.addons()
     const dispatch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -207,7 +207,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
         return files.request(url, { signal: init?.signal ?? null }, env)
       }
       const asked = linked.find(({ link }) => url.startsWith(`${link.url}/`))
-      if (asked) return linkedFetch(asked.link, url)
+      if (asked) return linkedFetch(asked.link, url, { origin, keyPublicId })
       return memberFetch(url, init)
     }) as typeof fetch
     const global: Effective[] = []

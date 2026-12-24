@@ -120,6 +120,13 @@
       "when": 1798142213205,
       "tag": "0016_linked_home_network",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1798147120331,
+      "tag": "0017_relayed_addons",
+      "breakpoints": true
     }
   ]
 }
