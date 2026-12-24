@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type FetchLike, LinkError, fetchJson, isHomeService, isPrivateAddress } from '../src/links/http.js'
+import { AnswerCache, type FetchLike, LinkError, fetchJson, isHomeService, isPrivateAddress } from '../src/links/http.js'
 import { addonServes } from '../src/links/service.js'
 import { makeServer } from './helpers.js'
 
@@ -226,6 +226,30 @@ describe('linked music providers in Last Music Player', () => {
     // Without our key, nothing is sent on.
     expect((await s.request(`/v1/stream/linked?url=${encodeURIComponent(SRC)}`)).status).toBe(401)
     expect((await s.request('/v1/resolve', { body: { url: 'https://music.example.com/unknown' }, headers: { authorization: `Bearer ${lmp}` } })).status).toBe(404)
+  })
+})
+
+describe('remembered answers', () => {
+  it('are limited by their total size, dropping the oldest', () => {
+    const cache = new AnswerCache<string>(1000, 100)
+    cache.set('a', 'x'.repeat(40), 0)
+    cache.set('b', 'y'.repeat(40), 0)
+    cache.set('c', 'z'.repeat(40), 0)
+    expect([cache.get('a', 1), cache.get('b', 1)?.length, cache.get('c', 1)?.length]).toEqual([undefined, 40, 40])
+    // Too large to keep at all.
+    cache.set('d', 'w'.repeat(200), 0)
+    expect(cache.get('d', 1)).toBeUndefined()
+    // What was dropped no longer counts.
+    cache.set('e', 'v'.repeat(90), 0)
+    expect(cache.get('e', 1)).toHaveLength(90)
+    expect(cache.get('e', 1001)).toBeUndefined()
+  })
+
+  it('tell a remembered miss from nothing remembered', () => {
+    const cache = new AnswerCache<object | null>(1000)
+    cache.set('miss', null)
+    expect(cache.get('miss')).toBeNull()
+    expect(cache.get('never asked')).toBeUndefined()
   })
 })
 

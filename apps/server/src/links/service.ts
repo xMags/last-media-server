@@ -4,7 +4,7 @@ import { openText } from '../auth/crypto.js'
 import type { Db } from '../db/client.js'
 import { linkedServices } from '../db/schema.js'
 import type { Logger } from '../log.js'
-import { type FetchLike, LinkError, type LinkRequest, type Resolve, TtlCache, fetchJson, isHomeService } from './http.js'
+import { AnswerCache, type FetchLike, LinkError, type LinkRequest, type Resolve, TtlCache, fetchJson, isHomeService } from './http.js'
 
 export const LINK_TOKEN_PURPOSE = 'link-token'
 
@@ -202,9 +202,9 @@ export interface LinkDeps {
 export class LinkedServices {
   /** Which linked provider a foreign track link came from. */
   private owners = new TtlCache<number>(6 * 60 * 60 * 1000, 20_000)
-  private streams = new TtlCache<unknown>(60 * 1000, 2000)
-  private catalogs = new TtlCache<unknown>(5 * 60 * 1000, 1000)
-  private metas = new TtlCache<{ meta: Record<string, unknown> } | null>(10 * 60 * 1000, 2000)
+  private streams = new AnswerCache<unknown>(60 * 1000)
+  private catalogs = new AnswerCache<unknown>(5 * 60 * 1000)
+  private metas = new AnswerCache<{ meta: Record<string, unknown> } | null>(10 * 60 * 1000)
   /** When each add-on without a stored manifest was last asked for one. */
   private manifestTries = new Map<number, number>()
 

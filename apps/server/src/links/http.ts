@@ -280,3 +280,48 @@ export class TtlCache<T> {
     if (this.items.size > this.max) this.items.delete(this.items.keys().next().value!)
   }
 }
+
+/** Room for a few hundred ordinary answers, or for eight of the largest a service may send. */
+const ANSWER_CACHE_CHARACTERS = 16 * 1024 * 1024
+
+/**
+ * The same for whole answers, limited by their total length instead of their number: one can
+ * be 2 MB, so a thousand of them would fill the memory. Kept as text, which is what is counted.
+ */
+export class AnswerCache<T> {
+  private readonly items = new Map<string, { at: number; text: string }>()
+  private characters = 0
+
+  constructor(
+    private readonly ttlMs: number,
+    private readonly maxCharacters = ANSWER_CACHE_CHARACTERS,
+  ) {}
+
+  get(key: string, now = Date.now()): T | undefined {
+    const hit = this.items.get(key)
+    if (!hit) return undefined
+    if (now - hit.at > this.ttlMs) {
+      this.remove(key)
+      return undefined
+    }
+    return JSON.parse(hit.text) as T
+  }
+
+  set(key: string, value: T, now = Date.now()): void {
+    this.remove(key)
+    const text = JSON.stringify(value)
+    this.items.set(key, { at: now, text })
+    this.characters += key.length + text.length
+    for (const oldest of this.items.keys()) {
+      if (this.characters <= this.maxCharacters) break
+      this.remove(oldest)
+    }
+  }
+
+  private remove(key: string): void {
+    const item = this.items.get(key)
+    if (!item) return
+    this.items.delete(key)
+    this.characters -= key.length + item.text.length
+  }
+}
