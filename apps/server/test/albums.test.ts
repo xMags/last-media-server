@@ -193,6 +193,14 @@ describe('main artist', () => {
     for (const [credit, main] of Object.entries(cases)) expect(mainArtist(credit)).toBe(main)
   })
 
+  it('is found at once in a very long name', () => {
+    const spaces = ' '.repeat(20_000)
+    const started = performance.now()
+    expect(mainArtist(`Main${spaces}(${spaces}feat. Guest)`)).toBe('Main')
+    expect(mainArtist(`Main${spaces}Other`)).toBe(`Main${spaces}Other`)
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
+
   it('is the only artist sent, while guests still find the song', async () => {
     const { get, artists, albums } = await library({
       'a.mp3': { title: 'One', artist: 'Main, Guest & Other', album: 'First' },

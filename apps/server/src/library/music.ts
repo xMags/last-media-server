@@ -31,17 +31,30 @@ export function nameKey(name: string): string {
 /** Names with a comma of their own, by nameKey. */
 const COMMA_NAMES = ['earth, wind & fire', 'crosby, stills', 'emerson, lake & palmer', 'blood, sweat & tears', 'peter, paul']
 
+/** What introduces the guests in a credit, as a word of its own. */
+const GUESTS = /\b(?:feat|ft|featuring)\b\.?\s/i
+
 /**
  * The main artist of a credit: "A.R. Rahman, Shreya Ghoshal & Kumar Vishwas" and
  * "A.R. Rahman feat. X" → "A.R. Rahman". "&" alone does not split, as it is as
  * often one act ("Simon & Garfunkel"), and neither does "Tyler, The Creator".
  */
 export function mainArtist(credit: string): string {
-  const lead = credit.split(/\s*[([]?\s*\b(?:feat|ft|featuring)\b\.?\s/i)[0]!
-  const semi = lead.split(';')[0]!
+  const semi = withoutGuests(credit).split(';')[0]!
   const key = nameKey(semi)
   const first = COMMA_NAMES.some((n) => key.startsWith(n)) ? semi : semi.split(/,\s+(?!the\s)/i)[0]!
   return first.trim() || credit
+}
+
+/**
+ * "A (feat. B)" → "A". The space and bracket before the guests are trimmed rather than
+ * matched: a pattern with optional spaces on both sides of the bracket is very slow on a
+ * long run of them.
+ */
+function withoutGuests(credit: string): string {
+  const at = credit.search(GUESTS)
+  if (at < 0) return credit
+  return credit.slice(0, at).trimEnd().replace(/[([]$/, '').trimEnd()
 }
 
 /** "01 - Song.flac", "1-02. Song.mp3" → "Song", for files with no title tag. */
