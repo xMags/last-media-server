@@ -139,6 +139,32 @@ describe('Halo account API', () => {
     expect(keys.map((k) => [k.label, k.app])).toEqual([['Halo sign-in', 'halo']])
   })
 
+  it("refuses an add-on of a member's own whose answer unpacks to too much", async () => {
+    const { s, token } = await setup()
+    const { gzipSync } = await import('node:zlib')
+    const http = await import('node:http')
+    const packed = gzipSync(JSON.stringify({ ...LINKED_STREAMS, id: 'org.big', description: 'x'.repeat(50 * 1024 * 1024) }))
+    const addon = http.createServer((_q, r) => r.setHeader('content-encoding', 'gzip').end(packed))
+    await new Promise<void>((r) => addon.listen(0, '127.0.0.1', r))
+    const url = `http://127.0.0.1:${(addon.address() as { port: number }).port}/manifest.json`
+
+    let read = 0
+    // Plain fetch, because the real one refuses this machine's address. Counts what gets unpacked.
+    const countingFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const res = await fetch(input, init)
+      const counter = new TransformStream<Uint8Array, Uint8Array>({ transform: (chunk, out) => { read += chunk.byteLength; out.enqueue(chunk) } })
+      return new Response(res.body!.pipeThrough(counter), res)
+    }) as typeof fetch
+    const halo = haloRoutes(s.deps, { memberFetch: countingFetch })
+    const headers = { host: 'lms.test', authorization: `Bearer ${await token()}`, 'content-type': 'application/json' }
+    const peer = { incoming: { socket: { remoteAddress: '127.0.0.1', remotePort: 50000, remoteFamily: 'IPv4' } } }
+    const res = await halo.request('http://lms.test/addons', { method: 'PUT', headers, body: JSON.stringify([url]) }, peer)
+    addon.close()
+
+    expect(res.status).toBe(400)
+    expect(read).toBeLessThan(2 * 1024 * 1024)
+  })
+
   it("lists them in the owner's order, and marks one the owner keeps off Home", async () => {
     const { s, call, token, cookie } = await setup()
     const bearer = await token()

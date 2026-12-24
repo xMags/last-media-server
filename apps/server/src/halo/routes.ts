@@ -11,6 +11,7 @@ import { closestCopy } from '../surfaces/nextEpisode.js'
 import { haloAccessKey } from './accountKey.js'
 import { HALO_CLIENT_ID, HALO_SCOPES, SignInService, requestOrigin } from '../oidc/service.js'
 import { HaloAuth, type HaloAuthVariables, type HaloUser } from './auth.js'
+import { limitAnswers } from './limitAnswers.js'
 import { parseManifest } from './core/addon/manifest.js'
 import {
   catalogExtraProblem,
@@ -65,6 +66,11 @@ const addonUrlsSchema = z
   })
 
 /** Ceilings on what one member can store: far above real use, below what would fill the disk. */
+/** The largest answer read from an add-on, unpacked. Real ones are far smaller. */
+const MAX_ANSWER_BYTES = 4 * 1024 * 1024
+/** Manifests have a lower limit, because a member can have a whole list of them read at once. */
+const MAX_MANIFEST_BYTES = 1024 * 1024
+
 const MAX_SYNC_ROWS = 20_000
 /** Live items one member may keep; past it a sync is refused and rolled back. */
 const MAX_STORED_ROWS = 100_000
@@ -166,7 +172,9 @@ export interface HaloRouteOptions {
 export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
   const { db } = deps
   const auth = new HaloAuth({ db, oidc: deps.oidc, now: deps.now })
-  const memberFetch = options.memberFetch ?? guardedFetch
+  const unlimitedFetch = options.memberFetch ?? guardedFetch
+  const memberFetch = limitAnswers(unlimitedFetch, MAX_ANSWER_BYTES)
+  const manifestFetch = limitAnswers(unlimitedFetch, MAX_MANIFEST_BYTES)
   // The files add-on, asked in process rather than over the network.
   const files = new Hono().route('/addon', addonRoutes(deps))
 
@@ -276,7 +284,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
     const present = () => new Set(db.select({ u: haloAddons.transportUrl }).from(haloAddons).where(eq(haloAddons.userId, user.rowId)).all().map((r) => r.u))
     for (let attempt = 0; attempt < ADDON_SAVE_ATTEMPTS; attempt++) {
       const existing = present()
-      const resolved = await fetchManifests(urls.filter((u) => !existing.has(u)), { fetch: memberFetch, timeoutMs: RESOLVE_TIMEOUT_MS })
+      const resolved = await fetchManifests(urls.filter((u) => !existing.has(u)), { fetch: manifestFetch, timeoutMs: RESOLVE_TIMEOUT_MS })
       if ('error' in resolved) return c.json({ error: resolved.error }, 400)
       const fetched = new Map(resolved.entries.map((e) => [e.transportUrl, e.manifest]))
       const now = Date.now()
