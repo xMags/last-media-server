@@ -1,0 +1,66 @@
+name: Report a problem
+description: Something in Last Media Server is broken, slow or confusing.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public. Before you post, remove keys, passwords, setup codes, tunnel tokens and your server's public address from your text, logs and screenshots. Halo's add-on address contains a key.
+
+        Found a security problem? Email [info@lastprojects.com](mailto:info@lastprojects.com) instead.
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where is the problem?
+      options:
+        - Installing or starting the server
+        - The console in the browser
+        - Scanning, names or posters
+        - Playing in Halo
+        - Playing in Last Music Player
+        - Playing in a Subsonic app
+        - Outside access
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: What does the server run on?
+      options:
+        - Linux
+        - A NAS
+        - Windows
+        - macOS
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Server version
+      description: Open the console and look at Overview, under Server.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What went wrong?
+      description: Say what happened and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be repeated?
+      description: List the steps. If it only happens sometimes, say how often.
+      placeholder: |
+        1. Add a library
+        2. Wait for the scan to finish
+        3. Open the film in Halo
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: The app and its version, screenshots, or lines from the server's log with private parts removed.
