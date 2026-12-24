@@ -5,7 +5,7 @@ import { linkToken } from '../media/signing.js'
 /**
  * Origin the client used to reach us, for links we hand back. The forwarded
  * host and scheme count only when the owner runs a proxy or tunnel in front
- * (trustsProxy); otherwise the Host header the client sent is used.
+ * (forwardedTrusted); otherwise the Host header the client sent is used.
  */
 export function publicOrigin(c: Context, behindProxy: boolean): string {
   const url = new URL(c.req.url)

@@ -1,8 +1,8 @@
 import type { Context } from 'hono'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import type { SetupCode } from './auth/setupCode.js'
-import { trustsProxy } from './config/settings.js'
-import { clientAddress, isPrivateAddress } from './http/clientAddress.js'
+import { proxyPlace } from './config/settings.js'
+import { clientAddress, isProxy } from './http/clientAddress.js'
 import type { UserRow } from './auth/sessions.js'
 import type { Env } from './config/env.js'
 import type { Db } from './db/client.js'
@@ -66,14 +66,13 @@ function peerAddress(c: Context): string {
 
 /** Where the request came from: the connection's address, or the proxy's report of it when the owner says there is one. */
 export function clientIp(c: Context, deps: Pick<AppDeps, 'db'>): string {
-  return clientAddress(peerAddress(c), c.req.header('x-forwarded-for'), trustsProxy(deps.db))
+  return clientAddress(peerAddress(c), c.req.header('x-forwarded-for'), proxyPlace(deps.db))
 }
 
 /**
  * Whether this request's X-Forwarded-Host and -Proto count: the owner says a proxy
- * or tunnel sits in front, and the request came through it (a home-network peer),
- * not straight from the internet. The same rule as clientIp.
+ * or tunnel sits in front, and the request came from where it sits. The same rule as clientIp.
  */
 export function forwardedTrusted(c: Context, deps: Pick<AppDeps, 'db'>): boolean {
-  return trustsProxy(deps.db) && isPrivateAddress(peerAddress(c))
+  return isProxy(peerAddress(c), proxyPlace(deps.db))
 }

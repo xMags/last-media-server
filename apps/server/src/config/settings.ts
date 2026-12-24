@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm'
 import { z } from 'zod'
 import type { Db } from '../db/client.js'
 import { settings } from '../db/schema.js'
+import type { ProxyPlace } from '../http/clientAddress.js'
 
 /**
  * Owner-changeable settings, stored as JSON in the settings table. Each has a
@@ -38,12 +39,13 @@ export function getSetting<K extends SettingKey>(db: Db, key: K): SettingValue<K
 }
 
 /**
- * Whether forwarded headers (client address, original host and scheme) come
- * from a proxy of the owner's: the built-in tunnel and the owner's own proxy
- * both forward requests, and the older switch still counts.
+ * Where a proxy of the owner's sits, whose forwarded headers (client address,
+ * original host and scheme) count. The older switch means the owner's own proxy.
  */
-export function trustsProxy(db: Db): boolean {
-  return getSetting(db, 'outsideMode') !== 'off' || getSetting(db, 'behindProxy')
+export function proxyPlace(db: Db): ProxyPlace {
+  const mode = getSetting(db, 'outsideMode')
+  if (mode === 'proxy' || getSetting(db, 'behindProxy')) return 'home-network'
+  return mode === 'tunnel' ? 'this-machine' : 'none'
 }
 
 export function getAllSettings(db: Db): AllSettings {

@@ -7,10 +7,10 @@ import { eq } from 'drizzle-orm'
 import Provider, { type Configuration, type InteractionResults, type JWK, type KoaContextWithOIDC } from 'oidc-provider'
 import { limitKey, type PasswordSignIn } from '../auth/passwordSignIn.js'
 import { FixedWindowLimiter } from '../auth/rateLimit.js'
-import { getSetting, trustsProxy } from '../config/settings.js'
+import { getSetting, proxyPlace } from '../config/settings.js'
 import type { Db } from '../db/client.js'
 import { users } from '../db/schema.js'
-import { clientAddress, isPrivateAddress } from '../http/clientAddress.js'
+import { clientAddress, isProxy } from '../http/clientAddress.js'
 import type { Logger } from '../log.js'
 import { OidcStore } from './adapter.js'
 import { PAGE_HEADERS, confirmPage, deviceCodePage, deviceConfirmPage, messagePage, signInPage, signOutPage } from './pages.js'
@@ -205,9 +205,9 @@ export class SignInService {
 
   /** Handles a request under /oidc. */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const behindProxy = trustsProxy(this.deps.db)
-    // Forwarded host and scheme only from the owner's proxy or tunnel, never straight from the internet.
-    const viaProxy = behindProxy && isPrivateAddress(req.socket.remoteAddress ?? '')
+    const proxy = proxyPlace(this.deps.db)
+    // Forwarded host and scheme only from the owner's proxy or tunnel, never from anyone else.
+    const viaProxy = isProxy(req.socket.remoteAddress ?? '', proxy)
     const origin = requestOrigin(req.headers, Boolean((req.socket as TLSSocket).encrypted), viaProxy)
     if (!origin) {
       res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end('Bad request')
@@ -217,11 +217,11 @@ export class SignInService {
     // Koa trusts X-Forwarded-* while `proxy` is set, and reads it lazily through the request, so it
     // can't be switched per request safely. Instead, a request that didn't come through the
     // owner's proxy has those headers taken away before the library sees them.
-    instance.provider.proxy = behindProxy
+    instance.provider.proxy = proxy !== 'none'
     if (!viaProxy) for (const h of ['x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for', 'x-forwarded-port', 'forwarded']) delete req.headers[h]
     const url = new URL(req.url ?? '/', 'http://x')
     if (url.pathname === `${OIDC_PATH}/device/auth` && req.method === 'POST') {
-      const key = limitKey(clientAddress(req.socket.remoteAddress ?? 'unknown', req.headers['x-forwarded-for'] as string | undefined, behindProxy))
+      const key = limitKey(this.addressOf(req))
       const wait = this.deviceCodes.retryAfter(key)
       if (wait > 0) {
         res.writeHead(429, { 'content-type': 'application/json', 'retry-after': String(wait), 'cache-control': 'no-store' })
@@ -233,7 +233,7 @@ export class SignInService {
     const interaction = /^\/oidc\/interaction\/([A-Za-z0-9_-]{1,64})(\/login|\/confirm|\/abort)?$/.exec(url.pathname)
     try {
       if (interaction) {
-        await this.interaction(instance.provider, req, res, origin, interaction[1] ?? '', interaction[2] ?? '', behindProxy)
+        await this.interaction(instance.provider, req, res, origin, interaction[1] ?? '', interaction[2] ?? '')
         return
       }
       // The library works out its mount path from originalUrl, as behind any router.
@@ -247,6 +247,12 @@ export class SignInService {
         res.writeHead(400, PAGE_HEADERS).end(messagePage(this.serverName(), "Sign-in didn't work", 'This sign-in has expired or was opened somewhere else. Go back to the app and try again.'))
       }
     }
+  }
+
+  /** Where a request really came from, for its limits. */
+  private addressOf(req: IncomingMessage): string {
+    const forwardedFor = req.headers['x-forwarded-for'] as string | undefined
+    return clientAddress(req.socket.remoteAddress ?? 'unknown', forwardedFor, proxyPlace(this.deps.db))
   }
 
   /**
@@ -269,7 +275,7 @@ export class SignInService {
    * for one of them before an app on this device gets tokens, so another
    * program pretending to be Halo can't get in silently.
    */
-  private async interaction(provider: Provider, req: IncomingMessage, res: ServerResponse, origin: string, uid: string, action: string, behindProxy: boolean): Promise<void> {
+  private async interaction(provider: Provider, req: IncomingMessage, res: ServerResponse, origin: string, uid: string, action: string): Promise<void> {
     // The interaction cookie ties this page to the browser that started the sign-in.
     const details = await provider.interactionDetails(req, res)
     if (details.uid !== uid) throw new Error('interaction mismatch')
@@ -329,8 +335,7 @@ export class SignInService {
     const name = form?.get('name')?.trim().slice(0, 64) ?? ''
     const password = form?.get('password') ?? ''
     if (!name || !password || password.length > 256) return render(400, { name, error: 'Enter your name and password.' })
-    const ip = clientAddress(req.socket.remoteAddress ?? 'unknown', req.headers['x-forwarded-for'] as string | undefined, behindProxy)
-    const checked = await this.deps.signIn.check(name, password, ip)
+    const checked = await this.deps.signIn.check(name, password, this.addressOf(req))
     if (!checked.ok) {
       if (checked.retryAfter > 0) {
         res.setHeader('retry-after', String(checked.retryAfter))
