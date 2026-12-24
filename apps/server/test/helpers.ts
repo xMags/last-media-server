@@ -13,7 +13,7 @@ import { openDb } from '../src/db/client.js'
 import type { Prober } from '../src/library/probe.js'
 import { MusicScanner, type TagReader } from '../src/library/music.js'
 import { Scanner } from '../src/library/scanner.js'
-import type { FetchLike } from '../src/links/http.js'
+import type { FetchLike, Resolve } from '../src/links/http.js'
 import { LinkedServices } from '../src/links/service.js'
 import { silentLogger } from '../src/log.js'
 import { ArtworkCache } from '../src/metadata/artwork.js'
@@ -34,10 +34,13 @@ export type TunnelSpawn = NonNullable<ConstructorParameters<typeof TunnelRunner>
 
 export const SETUP_CODE = 'ABCD2345'
 
+/** Where every name leads in tests, unless a test looks names up itself. */
+export const PUBLIC_ADDRESS = '93.184.216.34'
+
 /** Test responses: JSON bodies are loosely typed, the assertions check their shape. */
 export type TestResponse = Omit<Response, 'json'> & { json(): Promise<any> }
 
-export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike; outsideFetch?: typeof fetch; tmdbFetch?: typeof fetch; tunnelSpawn?: TunnelSpawn; stillMaker?: StillMaker } = {}) {
+export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider; prober?: Prober; webDir?: string; tagReader?: TagReader; fetch?: FetchLike; outsideFetch?: typeof fetch; tmdbFetch?: typeof fetch; resolve?: Resolve; tunnelSpawn?: TunnelSpawn; stillMaker?: StillMaker } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lms-test-'))
   const mediaRoot = path.join(dir, 'media')
   fs.mkdirSync(mediaRoot)
@@ -66,7 +69,7 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
     artwork,
     stills,
     tmdb: new TmdbKey({ db: database.db, secret, log: silentLogger, fetch: opts.tmdbFetch ?? (async () => { throw new Error('No TMDB in this test') }) }),
-    links: new LinkedServices({ db: database.db, secret, log: silentLogger, now, fetch: opts.fetch }),
+    links: new LinkedServices({ db: database.db, secret, log: silentLogger, now, fetch: opts.fetch, resolve: opts.resolve ?? (async () => [PUBLIC_ADDRESS]) }),
     passwordSignIn,
     oidc: new SignInService({ db: database.db, secret, configDir: dir, log: silentLogger, signIn: passwordSignIn }),
     outside: new OutsideAccess({

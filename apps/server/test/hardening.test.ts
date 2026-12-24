@@ -273,6 +273,50 @@ describe('connect-time address check', () => {
   })
 })
 
+describe('where a linked service was when it was linked', () => {
+  const MANIFEST = { id: 'org.home', name: 'Home add-on', types: ['movie'], resources: ['stream'], catalogs: [] }
+
+  /** An add-on on this machine, linked by a name that `resolve` looks up; the socket itself always gets the real address. */
+  async function linkedAt(resolve: () => Promise<string[]>, onHomeNetwork: boolean | null) {
+    const http = await import('node:http')
+    const { linkedServices } = await import('../src/db/schema.js')
+    let asked = 0
+    const addon = http.createServer((_q, r) => {
+      asked++
+      r.end(JSON.stringify({ ...MANIFEST, streams: [{ url: 'https://cdn.test/film.mkv' }] }))
+    })
+    await new Promise<void>((r) => addon.listen(0, '127.0.0.1', r))
+    const url = `http://localhost:${(addon.address() as { port: number }).port}`
+
+    const s = makeServer({ resolve })
+    s.deps.db.insert(linkedServices).values({ publicId: 'L1nkHome00000001', kind: 'addon', name: 'Home', url, manifest: JSON.stringify(MANIFEST), onHomeNetwork, createdAt: new Date() }).run()
+    const streams = await s.deps.links.addonStreams('movie', 'tt1111111')
+    addon.close()
+    return { asked, streams, saved: s.deps.db.select().from(linkedServices).get()! }
+  }
+
+  it('is kept: one linked as public never reaches the home network', async () => {
+    const { asked, streams, saved } = await linkedAt(async () => ['127.0.0.1'], false)
+    expect({ asked, streams }).toEqual({ asked: 0, streams: [] })
+    expect(saved.lastError).toMatch(/leads to a private network/)
+  })
+
+  it('is kept: one linked at home stays reachable', async () => {
+    const { asked, streams } = await linkedAt(async () => ['93.184.216.34'], true)
+    expect(asked).toBe(1)
+    expect(streams).toHaveLength(1)
+  })
+
+  it.each([
+    ['at home', '127.0.0.1', true, 1],
+    ['public', '93.184.216.34', false, 0],
+  ])('is worked out once for a service linked before it was kept: %s', async (_name, address, onHomeNetwork, asked) => {
+    const found = await linkedAt(async () => [address], null)
+    expect(found.saved.onHomeNetwork).toBe(onHomeNetwork)
+    expect(found.asked).toBe(asked)
+  })
+})
+
 describe('revocation races', () => {
   it("drops a token saved for a grant that a revocation already removed", async () => {
     const s = makeServer()

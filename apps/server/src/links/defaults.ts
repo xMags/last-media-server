@@ -39,6 +39,7 @@ export function addDefaultAddons(db: Db, now: Date): number {
           tokenEnc: null,
           manifest: null,
           enabled: true,
+          onHomeNetwork: false,
           position: i,
           lastCheckAt: null,
           lastError: null,

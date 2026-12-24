@@ -202,6 +202,7 @@ export function linkRoutes(deps: AppDeps) {
           tokenEnc: found.kind === 'provider' && body.token ? sealText(deps.secret, LINK_TOKEN_PURPOSE, body.token) : null,
           manifest: found.manifest ? JSON.stringify(found.manifest) : null,
           enabled: true,
+          onHomeNetwork: found.onHomeNetwork,
           position: last === null || last === undefined ? 0 : last + 1,
           lastCheckAt: deps.now(),
           lastError: null,
@@ -235,14 +236,19 @@ export function linkRoutes(deps: AppDeps) {
     // A new address, or a new key, is checked before it's saved: it must still be the same kind of service and answer.
     if (body.url !== undefined || body.token !== undefined) {
       const url = body.url ?? row.url
+      // An address the owner typed may be somewhere else now; a new key doesn't move the service.
+      const link = body.url === undefined ? row : undefined
       try {
         if (row.kind === 'addon') {
-          const { base, manifest } = await deps.links.probeAddon(url)
+          const { base, manifest, onHomeNetwork } = await deps.links.probeAddon(url, link)
           changes.url = addonBase(base)
           changes.manifest = JSON.stringify(manifest)
+          changes.onHomeNetwork = onHomeNetwork
         } else {
           const token = body.token !== undefined ? body.token || null : deps.links.token(row)
-          changes.url = (await deps.links.probeProvider(url, token)).base
+          const { base, onHomeNetwork } = await deps.links.probeProvider(url, token, link)
+          changes.url = base
+          changes.onHomeNetwork = onHomeNetwork
         }
       } catch (err) {
         if (err instanceof LinkError) throw new ApiError(422, 'link_failed', err.message)
@@ -267,8 +273,8 @@ export function linkRoutes(deps: AppDeps) {
     let lastError: string | null = null
     let manifest = row.manifest
     try {
-      if (row.kind === 'addon') manifest = JSON.stringify((await deps.links.probeAddon(row.url)).manifest)
-      else await deps.links.probeProvider(row.url, deps.links.token(row))
+      if (row.kind === 'addon') manifest = JSON.stringify((await deps.links.probeAddon(row.url, row)).manifest)
+      else await deps.links.probeProvider(row.url, deps.links.token(row), row)
     } catch (err) {
       lastError = err instanceof LinkError ? err.message : 'The service could not be read.'
     }

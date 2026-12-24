@@ -345,6 +345,8 @@ export const linkedServices = sqliteTable('linked_services', {
   position: integer('position').notNull().default(0),
   /** Add-ons: keep their catalogues out of apps (rows on Halo's Home) while still asking them for the rest. */
   hideCatalogs: integer('hide_catalogs', { mode: 'boolean' }).notNull().default(false),
+  /** Whether it was on the home network when linked; only then may requests to it reach private addresses. Null until known. */
+  onHomeNetwork: integer('on_home_network', { mode: 'boolean' }),
   /** The owner's logo address, for a service whose manifest has none (or a worse one). Shown in the console and Halo. */
   logoUrl: text('logo_url'),
   lastCheckAt: integer('last_check_at', { mode: 'timestamp_ms' }),

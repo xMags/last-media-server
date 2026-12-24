@@ -1,0 +1,1 @@
+ALTER TABLE `linked_services` ADD `on_home_network` integer;

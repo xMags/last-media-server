@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type FetchLike, LinkError, fetchJson, isPrivateAddress } from '../src/links/http.js'
+import { type FetchLike, LinkError, fetchJson, isHomeService, isPrivateAddress } from '../src/links/http.js'
 import { addonServes } from '../src/links/service.js'
 import { makeServer } from './helpers.js'
 
@@ -264,6 +264,31 @@ describe('requests to other services', () => {
     // A service the owner linked on the home network may move within it.
     expect(await fetchJson('http://192.168.1.5/a', { resolve }, spy)).toEqual({ at: 'http://10.0.0.2/b' })
     await expect(fetchJson('file:///etc/passwd', {}, spy)).rejects.toThrow('Only http and https addresses work.')
+  })
+
+  it('keeps a public service away from the home network, whatever its DNS says later', async () => {
+    const redirect = (async () => new Response(null, { status: 302, headers: { location: 'http://192.168.1.10/admin' } })) as FetchLike
+    const refused = 'The service redirected to a private address.'
+    const both = async () => ['93.184.216.34', '10.9.9.9']
+    await expect(fetchJson('http://public.test/', { resolve: both }, redirect)).rejects.toThrow(refused)
+    const homeNow = async () => ['10.9.9.9']
+    await expect(fetchJson('http://public.test/', { resolve: homeNow, onHomeNetwork: false }, redirect)).rejects.toThrow(refused)
+  })
+
+  it.each([
+    ['http://192.168.1.5:8080', [], true],
+    ['http://8.8.8.8', [], false],
+    ['http://media.test', ['192.168.1.5'], true],
+    ['http://media.test', ['93.184.216.34'], false],
+    // Its owner could have added the private address to get inside.
+    ['http://media.test', ['93.184.216.34', '192.168.1.5'], false],
+    // Nobody outside answers for these names, and a home device may have a public IPv6 address too.
+    ['http://nas.lan', ['192.168.1.5', '2606:4700::1'], true],
+    ['http://nas:8080', ['192.168.1.5', '2606:4700::1'], true],
+    ['http://media.test', [], null],
+    ['not an address', [], null],
+  ])('takes %s at %j for a home service: %s', async (url, addresses, expected) => {
+    expect(await isHomeService(url, async () => addresses)).toBe(expected)
   })
 
   it.each([

@@ -9,11 +9,12 @@ import { Agent, fetch as undiciFetch } from 'undici'
  * allowed on purpose: only the owner adds services, and home servers are the
  * usual case. Redirects are followed a few hops, as public add-ons use them
  * (Cinemeta sends catalogues to another host), but a service on the internet
- * may never redirect this server into a private address.
+ * may never lead this server to a private address, by a redirect or by its DNS.
  */
 
 const MAX_REDIRECTS = 3
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
+const PRIVATE_ADDRESS_CODE = 'EPRIVATE'
 
 const PRIVATE_V4: Array<[string, number]> = [
   ['0.0.0.0', 8],
@@ -78,7 +79,7 @@ function publicOnlyLookup(hostname: string, options: unknown, callback: LookupCa
     if (err) return callback(err, address, family)
     const list = Array.isArray(address) ? (address as Array<{ address: string }>) : [{ address: address as string }]
     if (list.some((a) => isPrivateAddress(a.address))) {
-      return callback(Object.assign(new Error('private address refused'), { code: 'EPRIVATE' }), address, family)
+      return callback(Object.assign(new Error('private address refused'), { code: PRIVATE_ADDRESS_CODE }), address, family)
     }
     callback(null, address, family)
   })
@@ -110,16 +111,29 @@ export const publicOnlyFetch: FetchLike = async (input, init) => {
 export type Resolve = (host: string) => Promise<string[]>
 const systemResolve: Resolve = async (host) => (await lookup(host, { all: true })).map((a) => a.address)
 
-/** Whether every address the host has is private; an unresolvable host is not. */
-async function isPrivateHost(host: string, resolve: Resolve): Promise<boolean> {
+/** Every address the host has: itself when it is a number, none when it can't be looked up. */
+async function addressesOf(host: string, resolve: Resolve): Promise<string[]> {
   const bare = host.replace(/^\[|\]$/g, '')
-  if (isIP(bare)) return isPrivateAddress(bare)
-  try {
-    const addrs = await resolve(bare)
-    return addrs.length > 0 && addrs.some(isPrivateAddress)
-  } catch {
-    return false
-  }
+  if (isIP(bare)) return [bare]
+  return resolve(bare).catch(() => [])
+}
+
+/** Names only a home network's own DNS answers, so nobody outside decides where they lead. */
+const HOME_ONLY_NAME = /^[^.]+$|\.(?:local|localdomain|lan|home|internal|home\.arpa)$/i
+
+/**
+ * Whether a service is on the home network, for the moment it is linked; null when
+ * its name can't be looked up. A name with public addresses as well counts as public:
+ * whoever runs its DNS could have added the private one to get at the home network.
+ */
+export async function isHomeService(url: string, resolve: Resolve = systemResolve): Promise<boolean | null> {
+  const host = URL.parse(url)?.hostname
+  if (!host) return null
+
+  const addresses = await addressesOf(host, resolve)
+  if (addresses.length === 0) return null
+  if (HOME_ONLY_NAME.test(host)) return addresses.some(isPrivateAddress)
+  return addresses.every(isPrivateAddress)
 }
 
 export class LinkError extends Error {
@@ -134,8 +148,13 @@ export interface LinkRequest {
   headers?: Record<string, string>
   timeoutMs?: number
   maxBytes?: number
-  /** Looks up a host's addresses, to check redirect targets; the system resolver by default. */
+  /** Looks up a host's addresses, to tell home services from public ones; the system resolver by default. */
   resolve?: Resolve
+  /**
+   * Whether the service was on the home network when the owner linked it. Only then may the
+   * request reach private addresses. Left out, it is looked up now, as for a new service.
+   */
+  onHomeNetwork?: boolean
 }
 
 export type FetchLike = typeof fetch
@@ -155,7 +174,8 @@ export async function fetchJson(url: string, req: LinkRequest = {}, doFetch?: Fe
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new LinkError('Only http and https addresses work.')
   const maxBytes = req.maxBytes ?? 2 * 1024 * 1024
   const resolve = req.resolve ?? systemResolve
-  const send: FetchLike = doFetch ?? ((await isPrivateHost(parsed.hostname, resolve)) ? fetch : publicOnlyFetch)
+  const onHomeNetwork = req.onHomeNetwork ?? (await isHomeService(url, resolve)) ?? false
+  const send: FetchLike = doFetch ?? (onHomeNetwork ? fetch : publicOnlyFetch)
   // One deadline for the whole request, redirects included.
   const signal = AbortSignal.timeout(req.timeoutMs ?? 8000)
   let res: Response
@@ -174,6 +194,9 @@ export async function fetchJson(url: string, req: LinkRequest = {}, doFetch?: Fe
       })
     } catch (err) {
       if (err instanceof LinkError) throw err
+      if (isPrivateRefusal(err)) {
+        throw new LinkError('That name leads to a private network. For a service at home, use its IP address, such as http://192.168.1.5:8080.')
+      }
       const name = (err as Error).name
       throw new LinkError(name === 'TimeoutError' || name === 'AbortError' ? 'The service took too long to answer.' : "Couldn't reach the service.")
     }
@@ -188,7 +211,7 @@ export async function fetchJson(url: string, req: LinkRequest = {}, doFetch?: Fe
       throw new LinkError('The service redirected to an address that is not valid.')
     }
     if (next.protocol !== 'http:' && next.protocol !== 'https:') throw new LinkError('The service redirected to an address that is not http or https.')
-    if (!(await isPrivateHost(parsed.hostname, resolve)) && (await isPrivateHost(next.hostname, resolve))) {
+    if (!onHomeNetwork && (await addressesOf(next.hostname, resolve)).some(isPrivateAddress)) {
       throw new LinkError('The service redirected to a private address.')
     }
     // Keys go only to the host they were meant for; 303 asks for a plain GET.
@@ -225,6 +248,12 @@ export async function fetchJson(url: string, req: LinkRequest = {}, doFetch?: Fe
   } catch {
     throw new LinkError("The service's answer wasn't valid JSON.")
   }
+}
+
+/** Whether publicOnlyFetch gave up because the name led to a private address. */
+function isPrivateRefusal(err: unknown): boolean {
+  const cause = (err as Error).cause as NodeJS.ErrnoException | undefined
+  return cause?.code === PRIVATE_ADDRESS_CODE
 }
 
 /** Short-lived memory of answers, so several apps asking about the same title don't each hit the service. */

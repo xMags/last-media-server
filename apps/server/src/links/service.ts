@@ -4,11 +4,11 @@ import { openText } from '../auth/crypto.js'
 import type { Db } from '../db/client.js'
 import { linkedServices } from '../db/schema.js'
 import type { Logger } from '../log.js'
-import { type FetchLike, LinkError, TtlCache, fetchJson } from './http.js'
+import { type FetchLike, LinkError, type LinkRequest, type Resolve, TtlCache, fetchJson, isHomeService } from './http.js'
 
 export const LINK_TOKEN_PURPOSE = 'link-token'
 
-type LinkRow = typeof linkedServices.$inferSelect
+export type LinkRow = typeof linkedServices.$inferSelect
 
 // ---- What we accept from other services ----------------------------------
 
@@ -193,7 +193,10 @@ export interface LinkDeps {
   secret: Buffer
   log: Logger
   now: () => Date
+  /** For tests. Left out, fetchJson picks a fetch that suits where the service is. */
   fetch?: FetchLike
+  /** For tests: looks up a host's addresses. */
+  resolve?: Resolve
 }
 
 export class LinkedServices {
@@ -206,10 +209,6 @@ export class LinkedServices {
   private manifestTries = new Map<number, number>()
 
   constructor(private readonly deps: LinkDeps) {}
-
-  private get fetch(): FetchLike {
-    return this.deps.fetch ?? fetch
-  }
 
   /** Enabled services of a kind, in the owner's order: the order add-ons are asked in. */
   enabled(kind: 'addon' | 'provider'): LinkRow[] {
@@ -235,7 +234,7 @@ export class LinkedServices {
       missing.map(async (link) => {
         this.manifestTries.set(link.id, now)
         try {
-          const { manifest } = await this.probeAddon(link.url)
+          const { manifest } = await this.probeAddon(link.url, link)
           this.deps.db.update(linkedServices).set({ manifest: JSON.stringify(manifest), lastError: null, lastCheckAt: this.deps.now() }).where(eq(linkedServices.id, link.id)).run()
           this.manifestTries.delete(link.id)
         } catch (err) {
@@ -314,10 +313,32 @@ export class LinkedServices {
     link.lastError = error
   }
 
+  /**
+   * Whether the service was on the home network when the owner linked it. Kept rather than
+   * looked up each time: whoever runs a public service's DNS could otherwise point its name
+   * at the home network later, and have this server make requests there.
+   */
+  private async isOnHomeNetwork(link: LinkRow): Promise<boolean> {
+    if (link.onHomeNetwork !== null) return link.onHomeNetwork
+
+    // Linked before this was kept: decided once, now.
+    const found = await isHomeService(link.url, this.deps.resolve)
+    if (found === null) return false
+    this.deps.db.update(linkedServices).set({ onHomeNetwork: found }).where(eq(linkedServices.id, link.id)).run()
+    link.onHomeNetwork = found
+    return found
+  }
+
+  /** One request to a linked service, which reaches the home network only if the service was linked there. */
+  async fetchFrom(link: LinkRow, url: string, req: LinkRequest = {}, doFetch: FetchLike | undefined = this.deps.fetch): Promise<unknown> {
+    const onHomeNetwork = await this.isOnHomeNetwork(link)
+    return fetchJson(url, { ...req, onHomeNetwork, resolve: this.deps.resolve }, doFetch)
+  }
+
   /** Runs one request against a service, recording the outcome; failures become null, never errors for the caller. */
-  private async ask(link: LinkRow, url: string, req: Parameters<typeof fetchJson>[1] = {}): Promise<unknown | null> {
+  private async ask(link: LinkRow, url: string, req: LinkRequest = {}): Promise<unknown | null> {
     try {
-      const out = await fetchJson(url, req, this.fetch)
+      const out = await this.fetchFrom(link, url, req)
       this.note(link, null)
       return out
     } catch (err) {
@@ -328,24 +349,33 @@ export class LinkedServices {
     }
   }
 
-  // -- Checking a service before it is saved --
+  // -- Checking a service before it is saved, or a saved one (`link`) again --
 
-  async probeAddon(input: string): Promise<{ base: string; manifest: AddonManifest }> {
+  async probeAddon(input: string, link?: LinkRow): Promise<{ base: string; manifest: AddonManifest; onHomeNetwork: boolean }> {
     const base = addonBase(input)
-    const raw = await fetchJson(`${base}/manifest.json`, { timeoutMs: 10_000 }, this.fetch)
+    const { raw, onHomeNetwork } = await this.probe(base, '/manifest.json', {}, link)
     const parsed = AddonManifest.safeParse(raw)
     if (!parsed.success) throw new LinkError("That address doesn't serve an add-on manifest.")
     const serves = parsed.data.resources.some((r) => PASSED_ON.includes(typeof r === 'string' ? r : r.name))
     if (!serves) throw new LinkError('That add-on offers nothing this server can pass on.')
-    return { base, manifest: parsed.data }
+    return { base, manifest: parsed.data, onHomeNetwork }
   }
 
-  async probeProvider(input: string, token: string | null): Promise<{ base: string; name: string }> {
+  async probeProvider(input: string, token: string | null, link?: LinkRow): Promise<{ base: string; name: string; onHomeNetwork: boolean }> {
     const base = input.trim().replace(/\/+$/, '')
-    const raw = await fetchJson(`${base}/v1/providers`, { timeoutMs: 10_000, headers: token ? { authorization: `Bearer ${token}` } : {} }, this.fetch)
+    const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {}
+    const { raw, onHomeNetwork } = await this.probe(base, '/v1/providers', headers, link)
     const providers = (raw as { providers?: Array<{ name?: unknown }> } | null)?.providers
     const name = Array.isArray(providers) && typeof providers[0]?.name === 'string' ? providers[0].name : new URL(base).host
-    return { base, name: String(name).slice(0, 64) }
+    return { base, name: String(name).slice(0, 64), onHomeNetwork }
+  }
+
+  /** Asks an address what it is. Where a new one is gets decided here, for the service to be saved with. */
+  private async probe(base: string, path: string, headers: Record<string, string>, link?: LinkRow): Promise<{ raw: unknown; onHomeNetwork: boolean }> {
+    const { resolve } = this.deps
+    const onHomeNetwork = link ? await this.isOnHomeNetwork(link) : ((await isHomeService(base, resolve)) ?? false)
+    const raw = await fetchJson(`${base}${path}`, { timeoutMs: 10_000, headers, onHomeNetwork, resolve }, this.deps.fetch)
+    return { raw, onHomeNetwork }
   }
 
   // -- Video: merged into the Halo add-on --

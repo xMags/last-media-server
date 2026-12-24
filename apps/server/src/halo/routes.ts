@@ -4,7 +4,7 @@ import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { type AppDeps, forwardedTrusted } from '../context.js'
 import { haloAddons, haloLibrary, haloSettings, haloWatchStates } from '../db/schema.js'
-import { fetchJson } from '../links/http.js'
+import type { LinkRow } from '../links/service.js'
 import { addonRoutes, type OwnFilesOnly } from '../surfaces/addon.js'
 import { publicOrigin } from '../surfaces/common.js'
 import { closestCopy } from '../surfaces/nextEpisode.js'
@@ -179,8 +179,9 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
   const files = new Hono().route('/addon', addonRoutes(deps))
 
   /** Linked add-ons are the owner's: they may be on the home network, so they go through the links fetch, not the guarded one. */
-  const linkedFetch = async (url: string): Promise<Response> => {
-    const body = await fetchJson(url, { timeoutMs: RESOLVE_TIMEOUT_MS, maxBytes: 4 * 1024 * 1024 }, options.linkFetch)
+  const linkedFetch = async (link: LinkRow, url: string): Promise<Response> => {
+    const limits = { timeoutMs: RESOLVE_TIMEOUT_MS, maxBytes: MAX_ANSWER_BYTES }
+    const body = await deps.links.fetchFrom(link, url, limits, options.linkFetch)
     return Response.json(body)
   }
 
@@ -193,14 +194,14 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
     const key = haloAccessKey(db, deps.secret, user.rowId, deps.now())
     const filesBase = `${publicOrigin(c, forwardedTrusted(c, deps))}/addon/${key}`
     const linked = deps.links.addons()
-    const linkedBases = linked.map(({ link }) => link.url)
     const dispatch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       if (url.startsWith(`${filesBase}/`)) {
         const env: OwnFilesOnly = { lmsOwnFilesOnly: true }
         return files.request(url, { signal: init?.signal ?? null }, env)
       }
-      if (linkedBases.some((base) => url.startsWith(`${base}/`))) return linkedFetch(url)
+      const asked = linked.find(({ link }) => url.startsWith(`${link.url}/`))
+      if (asked) return linkedFetch(asked.link, url)
       return memberFetch(url, init)
     }) as typeof fetch
     const global: Effective[] = []
