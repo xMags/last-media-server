@@ -25,9 +25,9 @@ ENV NODE_ENV=production \
 WORKDIR /app
 # ffprobe reads resolution, codecs and audio tracks; ffmpeg takes one frame
 # for titles without catalogue artwork. Nothing is transcoded. Static binaries
-# (FFmpeg 7.1.1), pinned by digest, instead of Debian's ffmpeg package and the
+# (FFmpeg 9.1), pinned by digest, instead of Debian's ffmpeg package and the
 # ~700 MB of codec libraries it brings.
-COPY --from=mwader/static-ffmpeg:7.1.1@sha256:11a44711684c0b9f754c047dcd64235b8b52deab251bd0e0a86f22faa160749c /ffprobe /ffmpeg /usr/local/bin/
+COPY --from=mwader/static-ffmpeg:9.1-1@sha256:52d9dd0ea1d6521e6205634f27bb187860b1c5a4bb8f7f1279aded27184ae138 /ffprobe /ffmpeg /usr/local/bin/
 # cloudflared runs the built-in Cloudflare Tunnel when the owner turns it on in
 # the console (Outside access). Official image, 2026.12.2, pinned by digest.
 COPY --from=cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4 /usr/local/bin/cloudflared /usr/local/bin/cloudflared
