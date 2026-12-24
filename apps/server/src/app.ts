@@ -23,6 +23,7 @@ import { inviteRoutes } from './admin/invites.js'
 import { haloRoutes } from './halo/routes.js'
 import { accountRoutes } from './lmp/account.js'
 import { catalogRoutes } from './lmp/catalog.js'
+import { PLAYBACK_ADDON_PATH, playbackAddonRoutes } from './lmp/playbackAddon.js'
 import { playerSignInRoutes } from './lmp/signInKey.js'
 import { userRoutes } from './admin/users.js'
 import type { AppDeps, AppEnv } from './context.js'
@@ -51,7 +52,7 @@ export function createApp(deps: AppDeps) {
   app.use('*', secureHeaders({ referrerPolicy: 'no-referrer', crossOriginResourcePolicy: false }))
   // What apps fetch (media, artwork, covers, JSON) is never a page: should anything served here be
   // opened in a browser, it gets no scripts and no access to this origin.
-  for (const prefix of ['/media/*', '/addon/*', '/v1/*', '/rest/*']) {
+  for (const prefix of ['/media/*', '/addon/*', '/v1/*', '/rest/*', `${PLAYBACK_ADDON_PATH}/*`]) {
     app.use(prefix, async (c, next) => {
       await next()
       c.res.headers.set('content-security-policy', "default-src 'none'; sandbox")
@@ -109,12 +110,14 @@ export function createApp(deps: AppDeps) {
   app.route('/v1', providerRoutes(deps))
   app.route('/rest', subsonicRoutes(deps))
   app.route('/halo', haloRoutes(deps))
+  // Caps its own bodies: its contract has the key checked before anything else.
+  app.route(PLAYBACK_ADDON_PATH, playbackAddonRoutes(deps))
 
   // The admin console: every other GET is one of its pages or files.
   const serveConsole = deps.webDir ? consoleHandler(deps.webDir) : null
   app.on(['GET', 'HEAD'], '*', (c) => {
     const p = c.req.path
-    if (p === '/api' || /^\/(api|media|addon|v1|rest)\//.test(p) || /^\/(halo|oidc|outside-check)(\/|$)/.test(p)) throw new ApiError(404, 'not_found', 'No such endpoint.')
+    if (p === '/api' || /^\/(api|media|addon|v1|rest)\//.test(p) || /^\/(halo|player|oidc|outside-check)(\/|$)/.test(p)) throw new ApiError(404, 'not_found', 'No such endpoint.')
     if (!serveConsole) return c.text('The admin console is not built. Run pnpm build.', 404)
     return serveConsole(c)
   })

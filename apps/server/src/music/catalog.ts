@@ -26,6 +26,7 @@ const trackColumns = {
   addedAt: mediaFiles.addedAt,
   libraryId: tracks.libraryId,
   title: tracks.title,
+  artistCredit: tracks.artistCredit,
   trackNo: tracks.trackNo,
   discNo: tracks.discNo,
   durationMs: tracks.durationMs,
@@ -66,6 +67,8 @@ function trackQuery(db: Db, where: SQL | undefined) {
     .where(where)
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000
+
 const albumOrder = [asc(tracks.discNo), asc(tracks.trackNo), asc(tracks.title)]
 
 export function trackById(db: Db, libIds: number[], publicId: string): TrackRow | undefined {
@@ -93,6 +96,33 @@ export function searchTracks(db: Db, libIds: number[], q: string, limit: number,
     .orderBy(asc(artists.name), asc(albums.name), ...albumOrder)
     .limit(limit)
     .offset(offset)
+    .all() as TrackRow[]
+}
+
+/** Songs whose main artist has one of these names, whatever the case and accents. */
+export function tracksByArtistNames(db: Db, libIds: number[], names: string[]): TrackRow[] {
+  if (!names.length) return []
+  return trackQuery(db, and(visible(libIds), listed, inArray(artists.nameKey, names.map(normalisedKey))))
+    .orderBy(asc(albums.name), ...albumOrder)
+    .all() as TrackRow[]
+}
+
+/** The songs with these public ids that the caller may see, in the order of the ids. */
+export function tracksByIds(db: Db, libIds: number[], publicIds: string[]): TrackRow[] {
+  if (!publicIds.length) return []
+  const found = trackQuery(db, and(visible(libIds), listed, inArray(mediaFiles.publicId, publicIds))).all() as TrackRow[]
+  const byId = new Map(found.map((track) => [track.id, track]))
+  return publicIds.map((id) => byId.get(id)).filter((track) => track !== undefined)
+}
+
+/**
+ * The songs added last. Files found on the same day count as added together, so
+ * that a new album is listed in its own order and not in the order it was read.
+ */
+export function newestTracks(db: Db, libIds: number[], limit: number): TrackRow[] {
+  return trackQuery(db, and(visible(libIds), listed))
+    .orderBy(desc(sql`cast(${mediaFiles.addedAt} / ${DAY_MS} as integer)`), desc(albums.addedAt), desc(albums.id), ...albumOrder)
+    .limit(limit)
     .all() as TrackRow[]
 }
 
