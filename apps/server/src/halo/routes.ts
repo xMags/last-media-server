@@ -33,6 +33,7 @@ import { safeFetch as guardedFetch } from './core/safeFetch.js'
 import { ProxyTargetError } from './core/proxyGuard.js'
 import { MAX_LINE_MBPS, MAX_RUNTIME_SECONDS, MAX_SCREEN_HEIGHT, rankStreamResults } from './core/sources/ranking.js'
 import { peopleRoutes } from './people.js'
+import { withFreshPosters } from './savedPosters.js'
 
 /**
  * Halo's account API, so a member can sign in to Halo with this server and
@@ -65,12 +66,12 @@ const addonUrlsSchema = z
     }
   })
 
-/** Ceilings on what one member can store: far above real use, below what would fill the disk. */
 /** The largest answer read from an add-on, unpacked. Real ones are far smaller. */
 const MAX_ANSWER_BYTES = 4 * 1024 * 1024
 /** Manifests have a lower limit, because a member can have a whole list of them read at once. */
 const MAX_MANIFEST_BYTES = 1024 * 1024
 
+/** Ceilings on what one member can store: far above real use, below what would fill the disk. */
 const MAX_SYNC_ROWS = 20_000
 /** Live items one member may keep; past it a sync is refused and rolled back. */
 const MAX_STORED_ROWS = 100_000
@@ -161,6 +162,7 @@ const FILES_ADDON_ID = 'lms-files'
 const OWN_ADDONS_PROBLEM = 'ownAddons must be device'
 
 type Effective = AddonEntry & { transportUrl: string }
+type HaloContext = Context<{ Variables: HaloAuthVariables }>
 
 export interface HaloRouteOptions {
   /** Fetch for members' own add-ons, for tests. Defaults to Halo's guarded fetch, which refuses home-network addresses. */
@@ -191,7 +193,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
    * links fetch, anything else (members' own) through Halo's guarded fetch.
    */
   const everyone = async (c: Context, user: HaloUser): Promise<{ global: Effective[]; ctx: ResolveContext }> => {
-    const key = haloAccessKey(db, deps.secret, user.rowId, deps.now())
+    const { key } = haloAccessKey(db, deps.secret, user.rowId, deps.now())
     const filesBase = `${publicOrigin(c, forwardedTrusted(c, deps))}/addon/${key}`
     const linked = deps.links.addons()
     const dispatch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -335,10 +337,20 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
     return c.json({ ok: true })
   })
 
-  const libraryOf = (userId: number) => db.select().from(haloLibrary).where(eq(haloLibrary.userId, userId)).all().map(rowToLibraryItem)
+  const posterLinks = (c: HaloContext) => ({
+    db,
+    secret: deps.secret,
+    origin: publicOrigin(c, forwardedTrusted(c, deps)),
+    keyPublicId: haloAccessKey(db, deps.secret, c.get('haloUser').rowId, deps.now()).publicId,
+  })
+
+  const libraryOf = (c: HaloContext) => {
+    const saved = db.select().from(haloLibrary).where(eq(haloLibrary.userId, c.get('haloUser').rowId)).all()
+    return withFreshPosters(saved.map(rowToLibraryItem), posterLinks(c))
+  }
 
   // Tombstones included, so every device hears of a removal.
-  authed.get('/library', (c) => c.json(libraryOf(c.get('haloUser').rowId)))
+  authed.get('/library', (c) => c.json(libraryOf(c)))
 
   authed.put('/library', async (c) => {
     const body = librarySchema.safeParse(await c.req.json().catch(() => null))
@@ -380,19 +392,20 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
       if (err instanceof TooMuchSaved) return tooMuch(c)
       throw err
     }
-    return c.json(libraryOf(userId))
+    return c.json(libraryOf(c))
   })
 
   /** The watch history without removal tombstones, which no app is ever sent. */
-  const liveWatchStates = (userId: number) =>
-    db
+  const liveWatchStates = (c: HaloContext) => {
+    const saved = db
       .select()
       .from(haloWatchStates)
-      .where(and(eq(haloWatchStates.userId, userId), isNull(haloWatchStates.removedAt)))
+      .where(and(eq(haloWatchStates.userId, c.get('haloUser').rowId), isNull(haloWatchStates.removedAt)))
       .all()
-      .map(rowToWatchState)
+    return withFreshPosters(saved.map(rowToWatchState), posterLinks(c))
+  }
 
-  authed.get('/watch-state', (c) => c.json(liveWatchStates(c.get('haloUser').rowId)))
+  authed.get('/watch-state', (c) => c.json(liveWatchStates(c)))
 
   authed.put('/watch-state', async (c) => {
     const body = watchStatesSchema.safeParse(await c.req.json().catch(() => null))
@@ -439,7 +452,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
       if (err instanceof TooMuchSaved) return tooMuch(c)
       throw err
     }
-    return c.json(liveWatchStates(userId))
+    return c.json(liveWatchStates(c))
   })
 
   const settingsOf = (userId: number) => {

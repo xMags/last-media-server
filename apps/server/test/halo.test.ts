@@ -139,6 +139,41 @@ describe('Halo account API', () => {
     expect(keys.map((k) => [k.label, k.app])).toEqual([['Halo sign-in', 'halo']])
   })
 
+  it('ends its key when the password changes, and keeps saved posters working', async () => {
+    const { s, call, token, cookie, member, memberRow, movies, db } = await setup()
+    const setPassword = async (password: string) => {
+      const { token: invite } = await (await s.request(`/api/users/${member.id}/invite`, { method: 'POST', body: {}, cookie })).json()
+      expect((await s.request(`/api/invite/${invite}`, { body: { password } })).status).toBe(200)
+    }
+    const haloKeys = () => db.select().from(accessKeys).where(eq(accessKeys.userId, memberRow.id)).all().map((k) => k.publicId)
+
+    const before = await token()
+    const { metas } = await (await call(`/catalog?addon=lms-files&type=movie&id=lib-${movies.id}`, { bearer: before })).json()
+    expect(JSON.stringify(metas)).not.toContain('lms_')
+    const { id, name, poster } = metas.find((m: { id: string }) => m.id.startsWith('lms:'))
+    const elsewhere = `https://other.test/addon/some-key/art/0000000000000000/poster.jpg`
+    const saved = { type: 'movie', addedAt: 1, updatedAt: 1 }
+    await call('/library', { bearer: before, body: [{ ...saved, id, name, poster }, { ...saved, id: 'lms:elsewhere', name: 'Elsewhere', poster: elsewhere }] })
+    await call('/watch-state', { bearer: before, body: [{ videoId: id, itemId: id, positionSec: 5, durationSec: 60, watched: false, poster, updatedAt: 1 }] })
+    const [oldKey] = haloKeys()
+
+    await setPassword('maya password')
+    expect(haloKeys()).toEqual([])
+    expect((await s.request(new URL(poster).pathname)).status).toBe(401)
+
+    const after = await token()
+    const library = await (await call('/library', { bearer: after })).json()
+    const posterOf = (itemId: string) => library.find((i: { id: string }) => i.id === itemId).poster
+    const [newKey] = haloKeys()
+    expect(newKey).not.toBe(oldKey)
+    expect(posterOf(id)).toContain(`/addon/${newKey}.`)
+    // 404: allowed in, and this video gives no picture.
+    expect((await s.request(new URL(posterOf(id)).pathname)).status).toBe(404)
+    expect(posterOf('lms:elsewhere')).toBe(elsewhere)
+    const [watched] = await (await call('/watch-state', { bearer: after })).json()
+    expect(watched.poster).toBe(posterOf(id))
+  })
+
   it("refuses an add-on of a member's own whose answer unpacks to too much", async () => {
     const { s, token } = await setup()
     const { gzipSync } = await import('node:zlib')
