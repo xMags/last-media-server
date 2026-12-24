@@ -107,8 +107,9 @@ one; its settings stay for when you switch back.
 ## Security in brief
 
 - Media folders are mounted read only; the server never writes to them.
-- App keys and session tokens are stored only as hashes; passwords with
-  Argon2id. Apps never see a password: they sign in through the server's
+- App keys, session tokens and sign-in tokens are stored only as hashes;
+  passwords with Argon2id. A key opens only the app it was made for, unless
+  you made it for any app. Apps never see a password: they sign in through the server's
   sign-in page (OpenID Connect with PKCE, via the certified `oidc-provider`
   library), and changing a password or removing a person ends their app
   sign-ins. Media links are signed and tied to a key, so revoking a key
