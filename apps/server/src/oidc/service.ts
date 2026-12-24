@@ -67,6 +67,11 @@ const DAY = 24 * 60 * 60
 /** A TV asks for a code when its sign-in screen opens and when one runs out; this many per address is plenty. */
 const DEVICE_CODES_PER_WINDOW = 20
 const DEVICE_CODE_WINDOW_MS = 10 * 60 * 1000
+/** Generous for a household behind one address; each started sign-in is a stored row, made before anyone gives a password. */
+const SIGN_INS_PER_WINDOW = 60
+const SIGN_IN_WINDOW_MS = 10 * 60 * 1000
+/** Several times what an app's sign-in address needs. What it carries is stored with the row. */
+const MAX_SIGN_IN_URL_LENGTH = 4096
 
 interface Deps {
   db: Db
@@ -142,6 +147,8 @@ export class SignInService {
   private readonly cookieKey: string
   /** Each new TV code is a stored row; this keeps one address from making them without end. */
   private readonly deviceCodes = new FixedWindowLimiter(DEVICE_CODES_PER_WINDOW, DEVICE_CODE_WINDOW_MS)
+  /** The same for sign-ins started in a browser. */
+  private readonly startedSignIns = new FixedWindowLimiter(SIGN_INS_PER_WINDOW, SIGN_IN_WINDOW_MS)
 
   constructor(private readonly deps: Deps) {
     this.store = new OidcStore(deps.db, deps.secret)
@@ -220,16 +227,7 @@ export class SignInService {
     instance.provider.proxy = proxy !== 'none'
     if (!viaProxy) for (const h of ['x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for', 'x-forwarded-port', 'forwarded']) delete req.headers[h]
     const url = new URL(req.url ?? '/', 'http://x')
-    if (url.pathname === `${OIDC_PATH}/device/auth` && req.method === 'POST') {
-      const key = limitKey(this.addressOf(req))
-      const wait = this.deviceCodes.retryAfter(key)
-      if (wait > 0) {
-        res.writeHead(429, { 'content-type': 'application/json', 'retry-after': String(wait), 'cache-control': 'no-store' })
-        res.end(JSON.stringify({ error: 'slow_down', error_description: 'Too many sign-in codes from this network. Try again in a few minutes.' }))
-        return
-      }
-      this.deviceCodes.hit(key)
-    }
+    if (this.refuseTooMany(req, res, url.pathname)) return
     const interaction = /^\/oidc\/interaction\/([A-Za-z0-9_-]{1,64})(\/login|\/confirm|\/abort)?$/.exec(url.pathname)
     try {
       if (interaction) {
@@ -247,6 +245,44 @@ export class SignInService {
         res.writeHead(400, PAGE_HEADERS).end(messagePage(this.serverName(), "Sign-in didn't work", 'This sign-in has expired or was opened somewhere else. Go back to the app and try again.'))
       }
     }
+  }
+
+  /** Answers a request that would store one row too many for its address; false when it may go on. */
+  private refuseTooMany(req: IncomingMessage, res: ServerResponse, pathname: string): boolean {
+    // The library also takes capitals and a slash at the end, so the limits have to as well.
+    const endpoint = pathname.toLowerCase().replace(/\/+$/, '')
+
+    if (endpoint === `${OIDC_PATH}/device/auth`) {
+      const wait = this.countAgainst(this.deviceCodes, req)
+      if (wait === 0) return false
+      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': String(wait), 'cache-control': 'no-store' })
+      res.end(JSON.stringify({ error: 'slow_down', error_description: 'Too many sign-in codes from this network. Try again in a few minutes.' }))
+      return true
+    }
+
+    if (endpoint === `${OIDC_PATH}/auth`) {
+      const refuse = (status: number, text: string) => {
+        res.writeHead(status, PAGE_HEADERS).end(messagePage(this.serverName(), "Sign-in didn't work", text))
+        return true
+      }
+      // Loaded inside another page (as a picture, say) rather than opened. Not counted, or any site could use up a visitor's limit.
+      const openedAs = req.headers['sec-fetch-dest']
+      if (openedAs !== undefined && openedAs !== 'document') return refuse(403, 'Sign-in has to be opened as a page of its own.')
+      if ((req.url ?? '').length > MAX_SIGN_IN_URL_LENGTH) return refuse(414, 'The address the app opened is too long.')
+      const wait = this.countAgainst(this.startedSignIns, req)
+      if (wait === 0) return false
+      res.setHeader('retry-after', String(wait))
+      return refuse(429, 'Too many sign-ins were started from this network. Try again in a few minutes.')
+    }
+    return false
+  }
+
+  /** Counts a request against its address: 0 when it is under the limit, or the seconds to wait. */
+  private countAgainst(limiter: FixedWindowLimiter, req: IncomingMessage): number {
+    const key = limitKey(this.addressOf(req))
+    const wait = limiter.retryAfter(key)
+    if (wait === 0) limiter.hit(key)
+    return wait
   }
 
   /** Where a request really came from, for its limits. */

@@ -414,6 +414,30 @@ describe('signing in on phones and TVs', () => {
     })
     expect(res.status).toBe(429)
     expect(res.headers.get('retry-after')).toBeTruthy()
+
+    // The sign-in library takes other spellings of the address; so does the limit.
+    for (const path of ['/oidc/device/auth/', '/oidc/DEVICE/auth']) {
+      const again = await fetch(ctx.origin + path, { method: 'POST', body: new URLSearchParams({ client_id: 'halo', scope: ctx.scopes }) })
+      expect(again.status).toBe(429)
+    }
+  })
+
+  it('limits how many sign-ins one network can start, and how much each can store', async () => {
+    const ctx = await setup()
+    const rows = () => ctx.s.deps.db.select().from(oidcPayloads).all().length
+    expect((await start(ctx, browser(), { state: 'x'.repeat(5000) })).res.status).toBe(414)
+    const asPicture = { headers: { 'sec-fetch-dest': 'image' }, redirect: 'manual' } as const
+    for (let i = 0; i < 5; i++) expect((await fetch(`${ctx.origin}/oidc/auth?client_id=halo`, asPicture)).status).toBe(403)
+    expect(rows()).toBe(0)
+
+    for (let i = 0; i < 60; i++) expect((await start(ctx, browser())).res.status).toBe(303)
+    const stored = rows()
+    const { res } = await start(ctx, browser())
+    expect(res.status).toBe(429)
+    expect(res.headers.get('retry-after')).toBeTruthy()
+    expect(await res.text()).toContain('Too many sign-ins')
+    expect((await fetch(`${ctx.origin}/oidc/AUTH/?client_id=halo`, { redirect: 'manual' })).status).toBe(429)
+    expect(rows()).toBe(stored)
   })
 })
 
