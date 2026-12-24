@@ -47,7 +47,7 @@ export class OidcStore {
           grantId: payload.grantId ?? null,
           uid: payload.uid ?? null,
           userCode: payload.userCode ?? null,
-          accountId: payload.accountId ?? null,
+          accountId: accountOf(kind, payload),
           expiresAt: expiresIn ? new Date(nowMs + expiresIn * 1000) : null,
           consumedAt: null,
         }
@@ -105,4 +105,14 @@ export class OidcStore {
     this.lastSweep = nowMs
     this.db.delete(oidcPayloads).where(lt(oidcPayloads.expiresAt, new Date(nowMs))).run()
   }
+}
+
+/**
+ * Whose row it is, so a revocation finds it. A sign-in still under way (an Interaction)
+ * names the person only inside: who just gave their password, or who the browser is
+ * signed in as. Without that, one left half finished could be finished after a revocation.
+ */
+function accountOf(kind: string, payload: AdapterPayload): string | null {
+  if (kind !== 'Interaction') return payload.accountId ?? null
+  return payload.result?.login?.accountId ?? payload.session?.accountId ?? null
 }

@@ -187,6 +187,36 @@ describe('signing in to Halo with this server', () => {
     const fresh = await signIn(ctx, 'Dev', 'battery staple')
     expect((await me(ctx.origin, fresh.tokens.access_token)).status).toBe(200)
   })
+
+  /** Gives the right password, but stops before following the server on. */
+  async function halfSignIn(ctx: Awaited<ReturnType<typeof setup>>, name: string, password: string) {
+    const b = browser()
+    const page = absolute(ctx.origin, (await start(ctx, b)).res.headers.get('location'))
+    const posted = await b.go(`${page}/login`, { form: { name, password } })
+    expect(posted.status).toBe(303)
+    return () => b.go(absolute(ctx.origin, posted.headers.get('location')))
+  }
+
+  it('ends a half-finished sign-in when the password changes', async () => {
+    const ctx = await setup()
+    const goOn = await halfSignIn(ctx, 'Dev', 'correct horse')
+    await ctx.s.request('/api/auth/password', { cookie: ctx.owner, body: { current: 'correct horse', next: 'battery staple' } })
+    expect((await goOn()).status).toBe(400)
+  })
+
+  it('ends a half-finished sign-in when an invite resets the password', async () => {
+    const ctx = await setup()
+    const { s, owner } = ctx
+    const maya = await (await s.request('/api/users', { body: { name: 'Maya' }, cookie: owner })).json()
+    const setPassword = async (password: string) => {
+      const { token } = await (await s.request(`/api/users/${maya.id}/invite`, { method: 'POST', body: {}, cookie: owner })).json()
+      expect((await s.request(`/api/invite/${token}`, { body: { password } })).status).toBe(200)
+    }
+    await setPassword('old password')
+    const goOn = await halfSignIn(ctx, 'Maya', 'old password')
+    await setPassword('new password')
+    expect((await goOn()).status).toBe(400)
+  })
 })
 
 describe('member invites', () => {
