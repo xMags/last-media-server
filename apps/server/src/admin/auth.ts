@@ -2,7 +2,7 @@ import { and, eq } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { deleteCookie, getCookie } from 'hono/cookie'
 import { z } from 'zod'
-import { PASSWORD_MAX, PASSWORD_MIN, hashPassword, verifyPassword } from '../auth/password.js'
+import { PASSWORD_MAX, PASSWORD_MIN, hashPassword } from '../auth/password.js'
 import { SESSION_COOKIE, createSession, deleteOtherSessions, deleteSession } from '../auth/sessions.js'
 import { type AppDeps, type AppEnv, clientIp } from '../context.js'
 import { users } from '../db/schema.js'
@@ -22,6 +22,9 @@ const PasswordBody = z.object({
   next: z.string().min(PASSWORD_MIN).max(PASSWORD_MAX),
 })
 
+const tooManyAttempts = (retryAfter: number) =>
+  new ApiError(429, 'too_many_attempts', 'Too many attempts. Try again later.', { 'Retry-After': String(retryAfter) })
+
 export function authRoutes(deps: AppDeps) {
   const app = new Hono<AppEnv>()
 
@@ -30,9 +33,7 @@ export function authRoutes(deps: AppDeps) {
     const body = await readJson(c, LoginBody)
     const checked = await deps.passwordSignIn.check(body.name, body.password, clientIp(c, deps))
     if (!checked.ok) {
-      if (checked.retryAfter > 0) {
-        throw new ApiError(429, 'too_many_attempts', 'Too many attempts. Try again later.', { 'Retry-After': String(checked.retryAfter) })
-      }
+      if (checked.retryAfter > 0) throw tooManyAttempts(checked.retryAfter)
       throw new ApiError(401, 'wrong_credentials', "That name and password don't match.")
     }
     const { user } = checked
@@ -59,7 +60,9 @@ export function authRoutes(deps: AppDeps) {
   app.post('/password', requireSession(deps), async (c) => {
     const body = await readJson(c, PasswordBody)
     const user = c.get('user')
-    if (!user.passwordHash || !(await verifyPassword(user.passwordHash, body.current))) {
+    const checked = await deps.passwordSignIn.confirm(user, body.current, c.get('sessionId'))
+    if (!checked.ok) {
+      if (checked.retryAfter > 0) throw tooManyAttempts(checked.retryAfter)
       throw new ApiError(403, 'wrong_password', "Your current password isn't right.")
     }
     const passwordHash = await hashPassword(body.next)

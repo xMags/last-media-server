@@ -33,6 +33,7 @@ export function limitKey(ip: string): string {
 export class PasswordSignIn {
   private readonly perIp = new FixedWindowLimiter(10, WINDOW_MS)
   private readonly overall = new FixedWindowLimiter(100, WINDOW_MS)
+  private readonly perSession = new FixedWindowLimiter(10, WINDOW_MS)
   /**
    * Addresses each person (by row id) signed in from lately, and until when they count: a flood
    * of guesses from elsewhere doesn't lock them out there. Kept per person, so signing in to
@@ -70,6 +71,21 @@ export class PasswordSignIn {
     this.perIp.undo(key)
     this.overall.undo('all')
     this.rememberGood(user.id, key)
+    return { ok: true, user }
+  }
+
+  /**
+   * Checks the password of someone already signed in, before they change it. Limited per
+   * session: whoever holds a stolen one can't use it to guess the password, and can't lock
+   * the person's other sessions out either.
+   */
+  async confirm(user: UserRow, password: string, sessionId: string): Promise<PasswordCheck> {
+    const wait = this.perSession.retryAfter(sessionId)
+    if (wait > 0) return { ok: false, retryAfter: wait }
+
+    this.perSession.hit(sessionId)
+    if (!user.passwordHash || !(await verifyPassword(user.passwordHash, password))) return { ok: false, retryAfter: 0 }
+    this.perSession.undo(sessionId)
     return { ok: true, user }
   }
 

@@ -56,6 +56,21 @@ describe('owner sign-in', () => {
   })
 })
 
+describe('changing the password', () => {
+  it('stops guesses at the current one, without locking other sessions', async () => {
+    const s = makeServer()
+    const stolen = await s.claim('Dev', 'correct horse')
+    const own = sessionCookie(await s.request('/api/auth/login', { body: { name: 'Dev', password: 'correct horse' } }))
+    const change = (cookie: string, current: string) => s.request('/api/auth/password', { body: { current, next: 'battery staple' }, cookie })
+
+    for (let i = 0; i < 10; i++) expect((await change(stolen, 'a guess')).status).toBe(403)
+    const stopped = await change(stolen, 'correct horse')
+    expect(stopped.status).toBe(429)
+    expect(Number(stopped.headers.get('retry-after'))).toBeGreaterThan(0)
+    expect((await change(own, 'correct horse')).status).toBe(204)
+  })
+})
+
 describe('cross-site protection', () => {
   it('rejects writes from another origin', async () => {
     const s = makeServer()
