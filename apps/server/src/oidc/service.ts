@@ -12,7 +12,7 @@ import type { Db } from '../db/client.js'
 import { users } from '../db/schema.js'
 import { clientAddress, isProxy } from '../http/clientAddress.js'
 import type { Logger } from '../log.js'
-import { OidcStore } from './adapter.js'
+import { OidcStore, storedId } from './adapter.js'
 import { PAGE_HEADERS, confirmPage, deviceCodePage, deviceConfirmPage, messagePage, signInPage, signOutPage } from './pages.js'
 
 /**
@@ -144,7 +144,7 @@ export class SignInService {
   private readonly deviceCodes = new FixedWindowLimiter(DEVICE_CODES_PER_WINDOW, DEVICE_CODE_WINDOW_MS)
 
   constructor(private readonly deps: Deps) {
-    this.store = new OidcStore(deps.db)
+    this.store = new OidcStore(deps.db, deps.secret)
     this.signingKey = loadOrCreateSigningKey(deps.configDir)
     this.cookieKey = Buffer.from(hkdfSync('sha256', deps.secret, Buffer.alloc(0), 'oidc-cookie-key', 32)).toString('base64url')
   }
@@ -200,7 +200,7 @@ export class SignInService {
     const found = await provider.AccessToken.find(token).catch(() => undefined)
     if (!found || found.clientId !== clientId || !found.accountId || !found.jti) return null
     const user = this.deps.db.select().from(users).where(eq(users.publicId, found.accountId)).get()
-    return user ? { user, tokenId: found.jti } : null
+    return user ? { user, tokenId: storedId(found.jti) } : null
   }
 
   /** Handles a request under /oidc. */

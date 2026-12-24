@@ -510,9 +510,9 @@ export const settings = sqliteTable('settings', {
 /**
  * What the built-in sign-in service (oidc/) keeps between requests: sign-ins
  * in progress, signed-in browsers, grants, codes and tokens, one row each,
- * keyed by the library's model name and id. The payload is the library's own
- * JSON. `accountId` is the user's public id, so everything a person holds can
- * be revoked at once.
+ * keyed by the library's model name and the hash of its id. The payload is the
+ * library's own JSON, encrypted with the server secret. `accountId` is the
+ * user's public id, so everything a person holds can be revoked at once.
  */
 export const oidcPayloads = sqliteTable(
   'oidc_payloads',

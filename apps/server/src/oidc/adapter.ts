@@ -1,5 +1,7 @@
-import { and, eq, lt } from 'drizzle-orm'
+import { and, eq, like, lt } from 'drizzle-orm'
 import type { Adapter, AdapterPayload } from 'oidc-provider'
+import { openText, sealText } from '../auth/crypto.js'
+import { sha256Hex } from '../auth/tokens.js'
 import type { Db } from '../db/client.js'
 import { oidcPayloads } from '../db/schema.js'
 
@@ -7,12 +9,22 @@ import { oidcPayloads } from '../db/schema.js'
 const SWEEP_INTERVAL_MS = 60 * 1000
 /** Long enough for any request already under way at a revocation to finish. */
 const REVOKE_MEMORY_MS = 10 * 60 * 1000
+const PAYLOAD_PURPOSE = 'oidc-payload'
+
+/**
+ * What a row is stored under. A token's id is the token itself, so only its hash is
+ * kept: a copy of the database signs nobody in.
+ */
+export function storedId(id: string): string {
+  return sha256Hex(id)
+}
 
 /**
  * Storage for the sign-in library (oidc-provider), in the server's SQLite
  * database. One instance per model name (Session, Grant, AccessToken, ...).
  * The library decides what is stored and when; this only keeps it, finds it,
- * and forgets it when it expires.
+ * and forgets it when it expires. Payloads repeat the token, so they are kept
+ * encrypted with the server secret.
  */
 export class OidcStore {
   private lastSweep = 0
@@ -21,15 +33,20 @@ export class OidcStore {
 
   constructor(
     private readonly db: Db,
+    private readonly secret: Buffer,
     private readonly now: () => number = Date.now,
-  ) {}
+  ) {
+    this.sealOlderRows()
+  }
 
   adapter(kind: string): Adapter {
     const { db } = this
     const live = (row: typeof oidcPayloads.$inferSelect | undefined): AdapterPayload | undefined => {
       if (!row) return undefined
       if (row.expiresAt && row.expiresAt.getTime() <= this.now()) return undefined
-      const payload = JSON.parse(row.payload) as AdapterPayload
+      const opened = openText(this.secret, PAYLOAD_PURPOSE, row.payload)
+      if (opened === null) return undefined
+      const payload = JSON.parse(opened) as AdapterPayload
       // The library expects `consumed` as a truthy marker on a used code or token.
       return row.consumedAt ? { ...payload, consumed: Math.floor(row.consumedAt.getTime() / 1000) } : payload
     }
@@ -42,11 +59,11 @@ export class OidcStore {
         if (this.outlivedRevocation(kind, payload)) return
         const row = {
           kind,
-          id,
-          payload: JSON.stringify(payload),
+          id: storedId(id),
+          payload: sealText(this.secret, PAYLOAD_PURPOSE, JSON.stringify(payload)),
           grantId: payload.grantId ?? null,
           uid: payload.uid ?? null,
-          userCode: payload.userCode ?? null,
+          userCode: payload.userCode ? storedId(payload.userCode) : null,
           accountId: accountOf(kind, payload),
           expiresAt: expiresIn ? new Date(nowMs + expiresIn * 1000) : null,
           consumedAt: null,
@@ -57,17 +74,17 @@ export class OidcStore {
           .run()
         this.sweep(nowMs)
       },
-      find: async (id) => byKindAnd(oidcPayloads.id, id),
+      find: async (id) => byKindAnd(oidcPayloads.id, storedId(id)),
       findByUid: async (uid) => byKindAnd(oidcPayloads.uid, uid),
-      findByUserCode: async (userCode) => byKindAnd(oidcPayloads.userCode, userCode),
+      findByUserCode: async (userCode) => byKindAnd(oidcPayloads.userCode, storedId(userCode)),
       consume: async (id) => {
         db.update(oidcPayloads)
           .set({ consumedAt: new Date(this.now()) })
-          .where(and(eq(oidcPayloads.kind, kind), eq(oidcPayloads.id, id)))
+          .where(and(eq(oidcPayloads.kind, kind), eq(oidcPayloads.id, storedId(id))))
           .run()
       },
       destroy: async (id) => {
-        db.delete(oidcPayloads).where(and(eq(oidcPayloads.kind, kind), eq(oidcPayloads.id, id))).run()
+        db.delete(oidcPayloads).where(and(eq(oidcPayloads.kind, kind), eq(oidcPayloads.id, storedId(id)))).run()
       },
       // Every kind: a grant's codes and tokens are stored under other model names.
       revokeByGrantId: async (grantId) => {
@@ -96,8 +113,25 @@ export class OidcStore {
       return at !== undefined && typeof payload.iat === 'number' && payload.iat * 1000 + 1000 <= at
     }
     if (!payload.grantId) return false
-    const grant = this.db.select({ id: oidcPayloads.id }).from(oidcPayloads).where(and(eq(oidcPayloads.kind, 'Grant'), eq(oidcPayloads.id, payload.grantId))).get()
+    const grant = this.db.select({ id: oidcPayloads.id }).from(oidcPayloads).where(and(eq(oidcPayloads.kind, 'Grant'), eq(oidcPayloads.id, storedId(payload.grantId)))).get()
     return !grant
+  }
+
+  /** Rows from before ids were hashed and payloads encrypted, so nobody has to sign in again. */
+  private sealOlderRows(): void {
+    this.db.transaction((tx) => {
+      const older = tx.select().from(oidcPayloads).where(like(oidcPayloads.payload, '{%')).all()
+      for (const row of older) {
+        tx.update(oidcPayloads)
+          .set({
+            id: storedId(row.id),
+            payload: sealText(this.secret, PAYLOAD_PURPOSE, row.payload),
+            userCode: row.userCode ? storedId(row.userCode) : null,
+          })
+          .where(and(eq(oidcPayloads.kind, row.kind), eq(oidcPayloads.id, row.id)))
+          .run()
+      }
+    })
   }
 
   private sweep(nowMs: number): void {

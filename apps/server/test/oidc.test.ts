@@ -1,5 +1,7 @@
 import * as client from 'openid-client'
 import { describe, expect, it } from 'vitest'
+import { oidcPayloads } from '../src/db/schema.js'
+import { OidcStore } from '../src/oidc/adapter.js'
 import { HALO_APP_REDIRECT_URI, HALO_APP_SIGNED_OUT_URI, HALO_REDIRECT_URI, LMP_CLIENT_ID } from '../src/oidc/service.js'
 import { makeServer, sessionCookie } from './helpers.js'
 
@@ -175,6 +177,27 @@ describe('signing in to Halo with this server', () => {
     expect(elsewhere.res.status).toBe(400)
     const strange = await browser().go(`${ctx.origin}/oidc/auth?client_id=someone-else&response_type=code&scope=openid`)
     expect(strange.status).toBe(400)
+  })
+
+  it('keeps no token a copy of the database could be used to sign in with', async () => {
+    const ctx = await setup()
+    const { tokens } = await signIn(ctx, 'Dev', 'correct horse')
+    const stored = JSON.stringify(ctx.s.deps.db.select().from(oidcPayloads).all())
+    expect(stored).toContain('RefreshToken')
+    expect(stored).not.toContain(tokens.access_token)
+    expect(stored).not.toContain(tokens.refresh_token)
+  })
+
+  it('keeps people signed in when rows stored readable by an older version are found', async () => {
+    const { db, secret } = makeServer().deps
+    const payload = { jti: 'raw-token', kind: 'RefreshToken', accountId: 'acct', grantId: 'g1' }
+    db.insert(oidcPayloads).values({ kind: 'RefreshToken', id: 'raw-token', payload: JSON.stringify(payload), accountId: 'acct', grantId: 'g1' }).run()
+
+    const tokens = new OidcStore(db, secret).adapter('RefreshToken')
+    expect(await tokens.find('raw-token')).toEqual(payload)
+    expect(JSON.stringify(db.select().from(oidcPayloads).all())).not.toContain('raw-token')
+    // A later start leaves them as they are.
+    expect(await new OidcStore(db, secret).adapter('RefreshToken').find('raw-token')).toEqual(payload)
   })
 
   it('ends Halo sign-ins when the password changes', async () => {
