@@ -5,7 +5,8 @@ import { type MetaCandidate, type MetaDetail, type MetaType, type MetadataProvid
 /**
  * The public Stremio catalogue (the same source Halo shows by default). Needs no
  * key and gives IMDb ids, which is what lets Halo find our files from its own
- * catalogues. Responses are validated: it is an outside service.
+ * catalogues. Responses are validated: it is an outside service. It sends null for
+ * a detail it doesn't know, such as the air date of an unaired special.
  */
 const BASE = 'https://v3-cinemeta.strem.io'
 const TIMEOUT_MS = 10_000
@@ -13,35 +14,35 @@ const MIN_GAP_MS = 250 // at most ~4 requests a second
 
 const Preview = z.object({
   id: z.string(),
-  imdb_id: z.string().optional(),
+  imdb_id: z.string().nullish(),
   name: z.string(),
-  releaseInfo: z.string().optional(),
-  year: z.union([z.string(), z.number()]).optional(),
-  poster: z.string().optional(),
+  releaseInfo: z.string().nullish(),
+  year: z.union([z.string(), z.number()]).nullish(),
+  poster: z.string().nullish(),
 })
 
 const Video = z.object({
-  season: z.number().optional(),
-  episode: z.number().optional(),
-  number: z.number().optional(),
-  name: z.string().optional(),
-  title: z.string().optional(),
-  overview: z.string().optional(),
-  description: z.string().optional(),
-  thumbnail: z.string().optional(),
-  released: z.string().optional(),
+  season: z.number().nullish(),
+  episode: z.number().nullish(),
+  number: z.number().nullish(),
+  name: z.string().nullish(),
+  title: z.string().nullish(),
+  overview: z.string().nullish(),
+  description: z.string().nullish(),
+  thumbnail: z.string().nullish(),
+  released: z.string().nullish(),
 })
 
 const Detail = Preview.extend({
-  description: z.string().optional(),
-  background: z.string().optional(),
-  genres: z.array(z.string()).optional(),
-  videos: z.array(Video).optional(),
+  description: z.string().nullish(),
+  background: z.string().nullish(),
+  genres: z.array(z.string()).nullish(),
+  videos: z.array(Video).nullish(),
 })
 
 const IMDB = /^tt\d{5,10}$/
 
-function firstYear(v: string | number | undefined): number | null {
+function firstYear(v: string | number | null | undefined): number | null {
   const m = /(\d{4})/.exec(String(v ?? ''))
   return m ? Number(m[1]) : null
 }
@@ -116,7 +117,7 @@ export function createCinemeta(log: Logger, fetchImpl: typeof fetch = fetch): Me
         releaseInfo: m.releaseInfo ?? null,
         episodes: (m.videos ?? []).flatMap((v) => {
           const episode = v.episode ?? v.number
-          if (v.season === undefined || episode === undefined) return []
+          if (v.season == null || episode == null) return []
           return [{
             season: v.season,
             episode,
