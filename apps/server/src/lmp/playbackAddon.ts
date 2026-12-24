@@ -7,6 +7,7 @@ import { getSetting } from '../config/settings.js'
 import { type AppDeps, forwardedTrusted } from '../context.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
+import { libraryArea } from '../media/libraryFile.js'
 import { serveFile } from '../media/range.js'
 import { linkToken, verifyLinkToken } from '../media/signing.js'
 import { type TrackRow, albumCover, trackById } from '../music/catalog.js'
@@ -101,7 +102,7 @@ export function playbackAddonRoutes(deps: AppDeps) {
       method: c.req.method,
       range: c.req.header('range'),
       ifRange: c.req.header('if-range'),
-      within: deps.env.mediaRoot,
+      within: libraryArea(db, deps.env.mediaRoot, song.libraryId),
     })
   })
 

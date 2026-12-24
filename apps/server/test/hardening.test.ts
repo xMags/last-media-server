@@ -10,6 +10,8 @@ import { isBrowsable } from '../src/library/folders.js'
 import type { TagReader } from '../src/library/music.js'
 import { walkFiles } from '../src/library/walk.js'
 import { isPrivateAddress } from '../src/links/http.js'
+import { readLibraryText } from '../src/media/libraryFile.js'
+import { serveFile } from '../src/media/range.js'
 import { type MetadataProvider, MetadataUnavailable } from '../src/metadata/provider.js'
 import { fakeMetadata, setupLibraries, writeFile } from './fixtures.js'
 import { makeServer } from './helpers.js'
@@ -243,9 +245,9 @@ describe('second review', () => {
     expect(res.metas.map((m: { name: string }) => m.name)).toEqual(['Tom & Jerry'])
   })
 
-  it('stops serving a linked file re-pointed outside the media folder after the scan', async (ctx) => {
+  it('stops serving a linked file re-pointed outside its library after the scan', async (ctx) => {
     const { s, root, cookie, movies } = await setupLibraries()
-    const target = writeFile(root, 'elsewhere/real.mkv', 2000)
+    const target = writeFile(root, 'movies/Real Film (2020)/Real Film (2020).mkv', 2000)
     const link = path.join(root, 'movies', 'Linked Film (2020).mkv')
     try {
       fs.symlinkSync(target, link, 'file')
@@ -256,12 +258,44 @@ describe('second review', () => {
     await s.deps.scanner.whenIdle()
     const row = s.deps.db.select().from(mediaFiles).where(eq(mediaFiles.path, link)).get()
     expect(row).toBeDefined()
+    const within = { mediaRoot: root, folders: [path.join(root, 'movies')] }
+    const statusOf = async (file: string) => (await serveFile(file, { method: 'HEAD', range: undefined, within })).status
+    expect(await statusOf(link)).toBe(200)
+
     const secret = writeFile(path.dirname(root), 'config-secret.mkv', 100)
-    fs.rmSync(link)
-    fs.symlinkSync(secret, link, 'file')
-    const { serveFile } = await import('../src/media/range.js')
-    expect((await serveFile(link, { method: 'GET', range: undefined, within: root })).status).toBe(404)
-    expect((await serveFile(target, { method: 'GET', range: undefined, within: root })).status).toBe(200)
+    const otherLibrary = writeFile(root, 'tv/Northbound/Private.S01E01.mkv', 100)
+    for (const elsewhere of [secret, otherLibrary]) {
+      fs.rmSync(link)
+      fs.symlinkSync(elsewhere, link, 'file')
+      expect(await statusOf(link)).toBe(404)
+      expect(await readLibraryText(link, within, 100)).toBeNull()
+    }
+    expect(await statusOf(target)).toBe(200)
+  })
+
+  it('serves nothing from a library folder that now leads out of the media folder', async (ctx) => {
+    const root = makeServer().deps.env.mediaRoot
+    const outside = path.dirname(writeFile(path.dirname(root), 'config/secret.txt', 100))
+    const folder = path.join(root, 'movies')
+    try {
+      fs.symlinkSync(outside, folder, 'junction')
+    } catch {
+      ctx.skip()
+    }
+    expect(await readLibraryText(path.join(folder, 'secret.txt'), { mediaRoot: root, folders: [folder] }, 100)).toBeNull()
+  })
+
+  it('leaves a link into another library out of the scan', async (ctx) => {
+    const { s, root, cookie, movies } = await setupLibraries()
+    const link = path.join(root, 'movies', 'Private Film (2020).mkv')
+    try {
+      fs.symlinkSync(writeFile(root, 'tv/Northbound/Private.S01E01.mkv', 2000), link, 'file')
+    } catch {
+      ctx.skip()
+    }
+    await s.request(`/api/libraries/${movies.id}/scan`, { method: 'POST', body: {}, cookie })
+    await s.deps.scanner.whenIdle()
+    expect(s.deps.db.select().from(mediaFiles).where(eq(mediaFiles.path, link)).get()).toBeUndefined()
   })
 })
 
@@ -352,10 +386,9 @@ describe('revocation races', () => {
   })
 
   it('honours If-Range only while the file is unchanged', async () => {
-    const s = makeServer()
-    const file = writeFile(s.deps.env.mediaRoot, 'clip.mkv', 1000)
-    const { serveFile } = await import('../src/media/range.js')
-    const base = { method: 'GET', range: 'bytes=0-9', within: s.deps.env.mediaRoot }
+    const { mediaRoot } = makeServer().deps.env
+    const file = writeFile(mediaRoot, 'clip.mkv', 1000)
+    const base = { method: 'GET', range: 'bytes=0-9', within: { mediaRoot, folders: [mediaRoot] } }
     const lm = fs.statSync(file).mtime.toUTCString()
     expect((await serveFile(file, { ...base, ifRange: lm })).status).toBe(206)
     expect((await serveFile(file, { ...base, ifRange: 'Mon, 01 Jan 2001 00:00:00 GMT' })).status).toBe(200)

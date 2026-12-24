@@ -1,10 +1,10 @@
-import fs from 'node:fs/promises'
 import { type SQL, and, asc, count, desc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/sqlite-core'
 import type { Db } from '../db/client.js'
 import { albums, artists, mediaFiles, tracks } from '../db/schema.js'
 import { parseLrc, type Lyrics } from '../library/lyrics.js'
 import { mainArtist } from '../library/music.js'
+import { type LibraryArea, libraryArea, openLibraryFile, readLibraryText } from '../media/libraryFile.js'
 import { serveFile } from '../media/range.js'
 import { sniffImage } from '../metadata/artwork.js'
 import { likePattern } from '../surfaces/common.js'
@@ -316,11 +316,14 @@ function normalisedKey(name: string): string {
   return name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim()
 }
 
+/** Far more than any song's lyrics; a larger .lrc is read this far. */
+const LYRICS_MAX_BYTES = 200_000
+
 /** Sidecar .lrc first (usually timed), then lyrics in the file's tags. */
-export async function lyricsOf(track: Pick<TrackRow, 'lyrics' | 'lyricsPath'>): Promise<Lyrics | null> {
+export async function lyricsOf(track: Pick<TrackRow, 'lyrics' | 'lyricsPath'>, area: LibraryArea): Promise<Lyrics | null> {
   if (track.lyricsPath) {
-    const text = await fs.readFile(track.lyricsPath, 'utf8').catch(() => null)
-    if (text?.trim()) return parseLrc(text.slice(0, 200_000))
+    const text = await readLibraryText(track.lyricsPath, area, LYRICS_MAX_BYTES)
+    if (text?.trim()) return parseLrc(text)
   }
   if (track.lyrics?.trim()) return parseLrc(track.lyrics)
   return null
@@ -336,13 +339,14 @@ const PICTURE_MAX_BYTES = 10 * 1024 * 1024
 export async function albumCover(db: Db, libIds: number[], albumPublicId: string, method: string, mediaRoot: string): Promise<Response | null> {
   if (!libIds.length) return null
   const row = db
-    .select({ coverPath: albums.coverPath, coverTrackId: albums.coverTrackId })
+    .select({ coverPath: albums.coverPath, coverTrackId: albums.coverTrackId, libraryId: albums.libraryId })
     .from(albums)
     .where(and(inArray(albums.libraryId, libIds), eq(albums.publicId, albumPublicId)))
     .get()
   if (!row) return null
+  const area = libraryArea(db, mediaRoot, row.libraryId)
   const headers = { 'cache-control': 'private, max-age=86400' }
-  if (row.coverPath) return serveFile(row.coverPath, { method, range: undefined, within: mediaRoot }, headers)
+  if (row.coverPath) return serveFile(row.coverPath, { method, range: undefined, within: area }, headers)
   if (!row.coverTrackId) return null
   const file = db
     .select({ path: mediaFiles.path, mtimeMs: mediaFiles.mtimeMs })
@@ -354,8 +358,11 @@ export async function albumCover(db: Db, libIds: number[], albumPublicId: string
   const cacheKey = `${file.path}:${file.mtimeMs}`
   let pic = pictureCache.get(cacheKey)
   if (!pic) {
+    const opened = await openLibraryFile(file.path, area)
+    if (!opened) return null
+    await opened.handle.close()
     const { parseFile } = await import('music-metadata')
-    const meta = await parseFile(file.path, { skipCovers: false, duration: false }).catch(() => null)
+    const meta = await parseFile(opened.realPath, { skipCovers: false, duration: false }).catch(() => null)
     const p = meta?.common.picture?.[0]
     if (!p || p.data.byteLength > PICTURE_MAX_BYTES) return null
     // The type comes from the picture's bytes, never from the tag: a tag can claim anything,

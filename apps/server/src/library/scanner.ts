@@ -53,8 +53,6 @@ export interface ScannerDeps {
   prober: Prober
   metadata: MetadataProvider
   now: () => Date
-  /** Every library folder lies inside it; linked files are followed only to targets inside it too. */
-  mediaRoot: string
   music?: KindScanner
   /** Saves posters and backgrounds locally after lookups. */
   artwork?: ArtworkCache
@@ -159,7 +157,7 @@ export class Scanner {
         continue
       }
       try {
-        for await (const file of walkFiles(folder.path, signal, unread, this.deps.mediaRoot)) {
+        for await (const file of walkFiles(folder.path, signal, unread, folders.map((f) => f.path))) {
           if (signal.aborted) break
           const ext = path.extname(file).toLowerCase()
           if (lib.kind !== 'music' && VIDEO_EXTENSIONS.has(ext)) {

@@ -8,6 +8,7 @@ import { resolveKey } from '../auth/keys.js'
 import { safeEqual } from '../auth/tokens.js'
 import type { AppDeps } from '../context.js'
 import { accessKeys, libraries, users } from '../db/schema.js'
+import { libraryArea } from '../media/libraryFile.js'
 import { contentTypeFor, serveFile } from '../media/range.js'
 import {
   type AlbumListType,
@@ -244,6 +245,9 @@ export function subsonicRoutes(deps: AppDeps) {
     return user
   }
 
+  /** Where a song's files may really be: in its own library's folders. */
+  const areaOf = (song: Pick<TrackRow, 'libraryId'>) => libraryArea(db, deps.env.mediaRoot, song.libraryId)
+
   /** Visible music libraries, optionally narrowed to one folder. */
   const musicLibs = (user: UserRow, folder?: string | null) => {
     const ids = visibleLibraryIds(db, user)
@@ -339,13 +343,13 @@ export function subsonicRoutes(deps: AppDeps) {
       const title = (p.get('title') ?? '').toLowerCase()
       const artistName = (p.get('artist') ?? '').toLowerCase()
       const t = title ? searchTracks(db, ids, title, 50).find((x) => x.title.toLowerCase() === title && (!artistName || x.artistName.toLowerCase() === artistName)) : undefined
-      const l = t ? await lyricsOf(t) : null
+      const l = t ? await lyricsOf(t, areaOf(t)) : null
       return { lyrics: t && l ? { artist: t.artistName, title: t.title, value: l.plain } : {} }
     },
     getLyricsBySongId: async ({ p, user }) => {
       const t = trackById(db, musicLibs(user).ids, need(p, 'id'))
       if (!t) throw ERR.notFound('Song')
-      const l = await lyricsOf(t)
+      const l = await lyricsOf(t, areaOf(t))
       if (!l) return { lyricsList: { structuredLyrics: [] } }
       const synced = l.synced.length > 0
       const line = synced ? l.synced.map((s) => ({ start: s.timeMs, value: s.text })) : l.plain.split('\n').map((value) => ({ value }))
@@ -354,13 +358,13 @@ export function subsonicRoutes(deps: AppDeps) {
     stream: ({ c, p, user }) => {
       const t = trackById(db, musicLibs(user).ids, need(p, 'id'))
       if (!t) throw ERR.notFound('Song')
-      return serveFile(t.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: deps.env.mediaRoot })
+      return serveFile(t.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: areaOf(t) })
     },
     download: ({ c, p, user }) => {
       const t = trackById(db, musicLibs(user).ids, need(p, 'id'))
       if (!t) throw ERR.notFound('Song')
       const name = path.basename(t.path).replace(/[^\w.\- ()[\]]+/g, '_')
-      return serveFile(t.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: deps.env.mediaRoot }, { 'content-disposition': `attachment; filename="${name}"` })
+      return serveFile(t.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: areaOf(t) }, { 'content-disposition': `attachment; filename="${name}"` })
     },
     /** Cover ids are album ids; song and artist ids fall back to an album of theirs. */
     getCoverArt: async ({ c, p, user }) => {

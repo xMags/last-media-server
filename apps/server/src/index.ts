@@ -41,7 +41,7 @@ function main(): void {
   const metadata = createCinemeta(log)
   const artwork = new ArtworkCache(path.join(env.configDir, 'artwork'), log)
   const stills = new VideoStills(path.join(env.configDir, 'stills'), log, createFfmpegStillMaker(log))
-  const scanner = new Scanner({ db: database.db, log, mediaRoot: env.mediaRoot, prober: createFfprobe(), metadata, now, artwork, stills, music: new MusicScanner(database.db, log, now) })
+  const scanner = new Scanner({ db: database.db, log, prober: createFfprobe(), metadata, now, artwork, stills, music: new MusicScanner(database.db, log, now) })
   const deps: AppDeps = {
     db: database.db,
     env,

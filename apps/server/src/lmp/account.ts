@@ -9,6 +9,7 @@ import { type AppDeps, clientIp, forwardedTrusted } from '../context.js'
 import { accessKeys, lmpLikes, lmpPlaylistTracks, lmpPlaylists, lmpPlays, lmpPreferences } from '../db/schema.js'
 import { ApiError } from '../http/errors.js'
 import { readJson, requireJson } from '../http/validate.js'
+import { libraryArea } from '../media/libraryFile.js'
 import { serveFile } from '../media/range.js'
 import { type TrackRow, albumCover, allTracks, lyricsOf, randomTracks, searchTracks, trackById, tracksOfArtist } from '../music/catalog.js'
 import { audioFormat } from '../music/audioFormat.js'
@@ -81,6 +82,8 @@ export function accountRoutes(deps: AppDeps) {
   const auth = (c: Context) => accountAuth(deps, c)
 
   const notFound = () => new ApiError(404, 'not_found', "That isn't on this server.")
+  /** Where a song's files may really be: in its own library's folders. */
+  const areaOf = (song: Pick<TrackRow, 'libraryId'>) => libraryArea(db, deps.env.mediaRoot, song.libraryId)
   const now = () => deps.now().getTime()
   const iso = (ms: number) => new Date(ms).toISOString()
 
@@ -471,7 +474,7 @@ export function accountRoutes(deps: AppDeps) {
     const trackId = /^a-([0-9A-Za-z]{16})$/.exec(c.req.param('streamId') ?? '')?.[1]
     const track = trackId ? streamTarget(trackId, token) : undefined
     if (!track) throw new ApiError(403, 'link_invalid', 'This link is no longer valid.')
-    return serveFile(track.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: deps.env.mediaRoot })
+    return serveFile(track.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: areaOf(track) })
   })
 
   /** Whether a stream link still plays, for the Player to tell an expired link from a missing song. */
@@ -517,7 +520,7 @@ export function accountRoutes(deps: AppDeps) {
       const artist = (c.req.query('artist') ?? '').trim().toLowerCase()
       if (title) track = searchTracks(db, libIds, title, 50).find((t) => t.title.toLowerCase() === title && (!artist || t.artistName.toLowerCase() === artist))
     }
-    const lyrics = track ? await lyricsOf(track) : null
+    const lyrics = track ? await lyricsOf(track, areaOf(track)) : null
     if (!track || !lyrics || (!lyrics.plain && !lyrics.synced.length)) return c.json({ found: false })
     return c.json({
       found: true,

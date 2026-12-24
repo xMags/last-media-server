@@ -6,6 +6,7 @@ import { getSetting } from '../config/settings.js'
 import { type AppDeps, forwardedTrusted } from '../context.js'
 import { ApiError } from '../http/errors.js'
 import { readJson } from '../http/validate.js'
+import { libraryArea } from '../media/libraryFile.js'
 import { serveFile } from '../media/range.js'
 import {
   type AlbumRow,
@@ -72,6 +73,9 @@ export function providerRoutes(deps: AppDeps) {
   }
 
   const notFound = () => new ApiError(404, 'not_found', "That isn't on this server.")
+
+  /** Where a song's files may really be: in its own library's folders. */
+  const areaOf = (song: Pick<TrackRow, 'libraryId'>) => libraryArea(db, deps.env.mediaRoot, song.libraryId)
 
   const artwork = (origin: string, albumId: string, hasCover: number) => (hasCover ? `${origin}/v1/artwork/${albumId}` : undefined)
 
@@ -231,7 +235,7 @@ export function providerRoutes(deps: AppDeps) {
       const artist = (c.req.query('artist') ?? '').trim().toLowerCase()
       if (title) track = searchTracks(db, libIds, `${title}`, 50).find((t) => t.title.toLowerCase() === title && (!artist || t.artistName.toLowerCase() === artist))
     }
-    const lyrics = track ? await lyricsOf(track) : null
+    const lyrics = track ? await lyricsOf(track, areaOf(track)) : null
     if (!track || !lyrics || (!lyrics.plain && !lyrics.synced.length)) return c.json({ found: false })
     return c.json({
       found: true,
@@ -253,7 +257,7 @@ export function providerRoutes(deps: AppDeps) {
     const ref = parseSourceUrl(sid, c.req.query('url'))
     const id = fromId ?? (ref?.kind === 'track' ? ref.id : undefined)
     const track = id ? trackById(db, libIds, id) : undefined
-    if (track) return serveFile(track.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: deps.env.mediaRoot })
+    if (track) return serveFile(track.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: areaOf(track) })
     const url = c.req.query('url')
     if (!fromId && isForeign(url)) {
       // A linked service's track: the player is sent there, the bytes never pass through here.

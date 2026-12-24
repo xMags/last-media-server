@@ -4,6 +4,7 @@ import { canSeeLibrary, keyByPublicId } from '../auth/access.js'
 import type { AppDeps } from '../context.js'
 import { mediaFiles, subtitles } from '../db/schema.js'
 import { ApiError } from '../http/errors.js'
+import { libraryArea } from './libraryFile.js'
 import { serveFile } from './range.js'
 import { type SignedKind, verifyLinkToken } from './signing.js'
 
@@ -14,6 +15,7 @@ import { type SignedKind, verifyLinkToken } from './signing.js'
  */
 export function mediaRoutes(deps: AppDeps) {
   const app = new Hono()
+  const areaOf = (libraryId: number) => libraryArea(deps.db, deps.env.mediaRoot, libraryId)
   const denied = () => new ApiError(403, 'link_invalid', 'This link is no longer valid.')
 
   const authorise = (kind: SignedKind, id: string, token: string, libraryId: number) => {
@@ -29,7 +31,7 @@ export function mediaRoutes(deps: AppDeps) {
     // An ignored file is out of every list, and its old links stop too.
     if (!file || file.status === 'ignored') throw denied()
     authorise('f', id, c.req.param('token'), file.libraryId)
-    return serveFile(file.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: deps.env.mediaRoot })
+    return serveFile(file.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: areaOf(file.libraryId) })
   })
 
   app.on(['GET', 'HEAD'], '/s/:id/:token/:name', async (c) => {
@@ -42,7 +44,7 @@ export function mediaRoutes(deps: AppDeps) {
       .get()
     if (!sub) throw denied()
     authorise('s', id, c.req.param('token'), sub.libraryId)
-    return serveFile(sub.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: deps.env.mediaRoot }, { 'access-control-allow-origin': '*' })
+    return serveFile(sub.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: areaOf(sub.libraryId) }, { 'access-control-allow-origin': '*' })
   })
 
   return app

@@ -49,7 +49,7 @@ export function makeServer(opts: { now?: () => Date; metadata?: MetadataProvider
   const metadata = opts.metadata ?? noMetadata
   const artwork = new ArtworkCache(path.join(dir, 'artwork'), silentLogger, opts.fetch ?? (async () => new Response(null, { status: 404 })))
   const stills = new VideoStills(path.join(dir, 'stills'), silentLogger, opts.stillMaker ?? (async () => false))
-  const scanner = new Scanner({ db: database.db, log: silentLogger, mediaRoot, prober: opts.prober ?? (async () => null), metadata, now, artwork, stills, music: new MusicScanner(database.db, silentLogger, now, opts.tagReader) })
+  const scanner = new Scanner({ db: database.db, log: silentLogger, prober: opts.prober ?? (async () => null), metadata, now, artwork, stills, music: new MusicScanner(database.db, silentLogger, now, opts.tagReader) })
   cleanups.push(() => {
     database.close()
     fs.rmSync(dir, { recursive: true, force: true })
