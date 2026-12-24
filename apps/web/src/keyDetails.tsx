@@ -31,9 +31,14 @@ export function KeyDetails({ keyValue, app, username, outsideUrl }: { keyValue: 
         </>
       )}
       {app === 'lmp' && (
-        <Field label="Provider address" hint="In Last Music Player's Settings, choose API key, then paste this as the Provider URL and the key as the API key.">
-          <Secret value={server} />
-        </Field>
+        <>
+          <Field label="Provider address" hint="In Last Music Player's Settings, choose API key, then paste this as the Provider URL and the key as the API key.">
+            <Secret value={server} />
+          </Field>
+          <Field label="Playback addon address" hint="To play the songs you find from this server instead, add this address and the key on the Player's Addons page.">
+            <Secret value={`${server}/player`} />
+          </Field>
+        </>
       )}
       {app === 'subsonic' && (
         <>

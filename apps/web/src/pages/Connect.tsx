@@ -88,6 +88,9 @@ export function ConnectPage() {
         <div className="muted">
           Rather not sign in? Create a key instead. In the Player's Settings choose API key as the source, then paste the same address and the key.
         </div>
+        <div className="muted">
+          To use this server as a playback addon, create a key and add it on the Player's Addons page with the address <span className="mono">{outside || here}/player</span>.
+        </div>
       </AppBox>
 
       <AppBox
