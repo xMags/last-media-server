@@ -263,6 +263,8 @@ describe('requests to other services', () => {
     const seen: Array<{ url: string; auth: string | null }> = []
     const hops: Record<string, string> = {
       'http://public.test/a': 'http://other.test/b',
+      'http://public.test/upgrade': 'https://public.test/safe',
+      'https://public.test/downgrade': 'http://public.test/plain',
       'http://public.test/private': 'http://192.168.1.10/admin',
       'http://public.test/sneaky': 'http://inside.test/x',
       'http://public.test/loop': 'http://public.test/loop',
@@ -281,6 +283,11 @@ describe('requests to other services', () => {
     expect(await fetchJson('http://public.test/a', { headers: { authorization: 'Bearer k' }, resolve }, spy)).toEqual({ at: 'http://other.test/b' })
     // The key stays with the host it was for.
     expect(seen.map((s) => s.auth)).toEqual(['Bearer k', null])
+    // It follows a move to https there, but isn't sent on readable.
+    seen.length = 0
+    await fetchJson('http://public.test/upgrade', { headers: { authorization: 'Bearer k' }, resolve }, spy)
+    await fetchJson('https://public.test/downgrade', { headers: { authorization: 'Bearer k' }, resolve }, spy)
+    expect(seen.map((s) => s.auth)).toEqual(['Bearer k', 'Bearer k', 'Bearer k', null])
     await expect(fetchJson('http://public.test/private', { resolve }, spy)).rejects.toThrow('The service redirected to a private address.')
     await expect(fetchJson('http://public.test/sneaky', { resolve }, spy)).rejects.toThrow('The service redirected to a private address.')
     await expect(fetchJson('http://public.test/loop', { resolve }, spy)).rejects.toThrow('The service redirected too many times.')

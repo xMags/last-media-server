@@ -214,8 +214,9 @@ export async function fetchJson(url: string, req: LinkRequest = {}, doFetch?: Fe
     if (!onHomeNetwork && (await addressesOf(next.hostname, resolve)).some(isPrivateAddress)) {
       throw new LinkError('The service redirected to a private address.')
     }
-    // Keys go only to the host they were meant for; 303 asks for a plain GET.
-    if (next.host !== current.host) {
+    // Keys go only to the host they were meant for, and never on from https to plain http; 303 asks for a plain GET.
+    const losesEncryption = current.protocol === 'https:' && next.protocol === 'http:'
+    if (next.host !== current.host || losesEncryption) {
       headers = Object.fromEntries(Object.entries(headers).filter(([k]) => k.toLowerCase() !== 'authorization'))
     }
     if (res.status === 303) {
