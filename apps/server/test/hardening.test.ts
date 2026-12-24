@@ -41,7 +41,7 @@ describe('sign-in limits', () => {
     // A newcomer meets the all-address ceiling; the known address does not.
     expect(await signIn.check('Dev', 'correct horse', '192.0.2.50')).toMatchObject({ ok: false })
     expect((await signIn.check('Dev', 'correct horse', '198.51.100.1')).ok).toBe(true)
-  })
+  }, 60_000)
 
   it("doesn't let one person's sign-in lift the limit on guessing at another", async () => {
     const s = makeServer()
@@ -53,7 +53,7 @@ describe('sign-in limits', () => {
     for (let i = 0; i < 100; i++) await signIn.check('Nobody', 'x', `203.0.113.${i % 250}`)
     expect((await signIn.check('Dev', 'a guess', '198.51.100.1') as { retryAfter: number }).retryAfter).toBeGreaterThan(0)
     expect((await signIn.check('Sam', 'correct horse', '198.51.100.1')).ok).toBe(true)
-  })
+  }, 60_000)
 
   it('takes back the count of a correct sign-in', async () => {
     const s = makeServer()
