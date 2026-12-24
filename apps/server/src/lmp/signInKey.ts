@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { generateKey, resolveKey } from '../auth/keys.js'
 import { limitKey } from '../auth/passwordSignIn.js'
@@ -23,6 +23,9 @@ import { LMP_CLIENT_ID } from '../oidc/service.js'
 
 export const PLAYER_KEY_LABEL = 'Last Music Player sign-in'
 
+/** Player sign-ins a person keeps, as many as the keys they may make in the console. */
+const MAX_PLAYER_SIGN_INS = 25
+
 /** Generous for a person signing in a few PCs; tight enough that a stolen token can't be ground through. */
 const ATTEMPTS_PER_WINDOW = 20
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000
@@ -44,13 +47,25 @@ export function spendTokenOnKey(db: Db, tokenId: string, userId: number, now: Da
   })
 }
 
-/** A new Player sign-in key for `userId`; the raw key is returned once and only its hash is kept. */
-export function makePlayerKey(db: Pick<Db, 'insert'>, userId: number, now: Date): string {
+/**
+ * A new Player sign-in key for `userId`; the raw key is returned once and only its hash is
+ * kept. Past the limit, the sign-in unused for longest ends, rather than refusing this one.
+ */
+export function makePlayerKey(db: Pick<Db, 'insert' | 'select' | 'delete'>, userId: number, now: Date): string {
   const fresh = generateKey()
   db.insert(accessKeys)
     .values({ publicId: newPublicId(), userId, label: PLAYER_KEY_LABEL, app: 'lmp', keyHash: fresh.hash, last4: fresh.last4, createdAt: now })
     .run()
+
+  const lastActive = sql`coalesce(${accessKeys.lastUsedAt}, ${accessKeys.createdAt})`
+  const signIns = db.select({ id: accessKeys.id }).from(accessKeys).where(playerSignInsOf(userId)).orderBy(desc(lastActive), desc(accessKeys.id)).all()
+  const tooMany = signIns.slice(MAX_PLAYER_SIGN_INS).map((key) => key.id)
+  if (tooMany.length) db.delete(accessKeys).where(inArray(accessKeys.id, tooMany)).run()
   return fresh.key
+}
+
+function playerSignInsOf(userId: number) {
+  return and(eq(accessKeys.userId, userId), eq(accessKeys.app, 'lmp'), eq(accessKeys.label, PLAYER_KEY_LABEL))
 }
 
 /** Whether a key is one the Player signed in with (and so may delete when it signs out). */
@@ -60,9 +75,7 @@ export function isPlayerSignInKey(key: { app: string | null; label: string }): b
 
 /** Ends every Player sign-in of a person, for a password change. Keys made by hand in the console stay. */
 export function endPlayerSignIns(db: Db, userId: number): void {
-  db.delete(accessKeys)
-    .where(and(eq(accessKeys.userId, userId), eq(accessKeys.app, 'lmp'), eq(accessKeys.label, PLAYER_KEY_LABEL)))
-    .run()
+  db.delete(accessKeys).where(playerSignInsOf(userId)).run()
 }
 
 export function playerSignInRoutes(deps: AppDeps) {

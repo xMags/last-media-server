@@ -38,6 +38,8 @@ import { STREAM_LINK_TTL_MS, streamToken, verifyStreamToken } from './streamLink
 
 const ID = /^[0-9A-Za-z]{16}$/
 const HISTORY_LIMIT_MAX = 1000
+/** Plays kept per person, years of constant listening. Past it, the oldest go. */
+const MAX_PLAYS = 250_000
 const MAX_PLAYLIST_TRACKS = 5000
 const MAX_PLAYLISTS = 1000
 const MAX_PREFERENCES_BYTES = 16 * 1024
@@ -129,7 +131,7 @@ export function accountRoutes(deps: AppDeps) {
     }
     // No await between this check and the key: a password changed during the slow check can't be outlived.
     if (!deps.passwordSignIn.stillCurrent(checked.user)) throw new ApiError(401, 'wrong_password', "That name and password don't match.")
-    const key = makePlayerKey(db, checked.user.id, deps.now())
+    const key = db.transaction((tx) => makePlayerKey(tx, checked.user.id, deps.now()))
     deps.log.info('Last Music Player signed in', { user: checked.user.name })
     c.header('cache-control', 'no-store')
     return c.json({ access_token: key, token_type: 'Bearer' }, 201)
@@ -257,6 +259,14 @@ export function accountRoutes(deps: AppDeps) {
           .run()
         ;(added.changes ? accepted : duplicates).push(event.eventId)
       }
+      const oldest = tx
+        .select({ id: lmpPlays.id })
+        .from(lmpPlays)
+        .where(eq(lmpPlays.userId, user.id))
+        .orderBy(desc(lmpPlays.playedAt), desc(lmpPlays.id))
+        .limit(events.length)
+        .offset(MAX_PLAYS)
+      tx.delete(lmpPlays).where(inArray(lmpPlays.id, oldest)).run()
     })
     return c.json({ accepted, duplicates })
   })

@@ -1,5 +1,7 @@
 import path from 'node:path'
+import { sql } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
+import { users } from '../src/db/schema.js'
 import type { TagReader } from '../src/library/music.js'
 import { streamToken } from '../src/lmp/streamLinks.js'
 import { writeFile } from './fixtures.js'
@@ -89,6 +91,22 @@ describe('Last Music Player account API', () => {
     expect(await (await s.request('/api/keys', { cookie })).json()).toEqual([])
   })
 
+  it('ends the sign-in unused for longest once there are too many', async () => {
+    let time = Date.now()
+    const { s, cookie, call, as } = await setup(() => new Date(time))
+    const signIn = async () => (await (await s.request('/v1/auth/password', { body: { name: 'Dev', password: 'correct horse' } })).json()).access_token as string
+    time += 60_000
+    const second = await signIn()
+    time += 60_000
+    // Used again, so it outlasts the second one.
+    expect((await call('/auth/me')).status).toBe(200)
+    for (let i = 0; i < 24; i++) await signIn()
+
+    expect(await (await s.request('/api/keys', { cookie })).json()).toHaveLength(25)
+    expect((await call('/auth/me')).status).toBe(200)
+    expect((await as(second)('/auth/me')).status).toBe(401)
+  })
+
   it('stops guessing after too many wrong passwords', async () => {
     const { signIn } = await setup()
     let last = 0
@@ -166,6 +184,20 @@ describe('Last Music Player account API', () => {
 
     expect((await call('/music/history', { method: 'DELETE' })).status).toBe(200)
     expect((await library()).history).toEqual([])
+  })
+
+  it('keeps a limited number of plays, dropping the oldest', async () => {
+    const { s, call, library } = await setup()
+    const [first] = (await library()).tracks
+    const { id: userId } = s.deps.db.select({ id: users.id }).from(users).get()!
+    s.deps.db.run(sql`
+      with recursive n(i) as (select 1 union all select i + 1 from n where i < 250000)
+      insert into lmp_plays (user_id, event_id, track_id, played_at, position_sec) select ${userId}, 'old' || i, ${first.id}, i, 0 from n`)
+
+    const events = [{ eventId: 'new', track: first, playedAt: '2026-12-01T10:00:00.000Z' }]
+    expect(await (await call('/music/history/batch', { body: { events } })).json()).toEqual({ accepted: ['new'], duplicates: [] })
+    const kept = s.deps.db.get<{ n: number; oldest: number }>(sql`select count(*) n, min(played_at) oldest from lmp_plays`)
+    expect(kept).toEqual({ n: 250_000, oldest: 2 })
   })
 
   it('keeps playlists in order and only for their owner', async () => {
