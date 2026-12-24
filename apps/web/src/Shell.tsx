@@ -5,7 +5,7 @@ import { AttentionPage } from './pages/Attention'
 import { ConnectPage } from './pages/Connect'
 import { LibrariesPage } from './pages/Libraries'
 import { LinkedDetailPage, LinkedPage } from './pages/Linked'
-import { OutsidePage, domainHere } from './pages/Outside'
+import { FILL_IN_DOMAIN_HERE, OutsidePage, domainHere } from './pages/Outside'
 import { OverviewPage } from './pages/Overview'
 import { SettingsPage } from './pages/Settings'
 import { UsersPage } from './pages/Users'
@@ -119,7 +119,7 @@ function DomainBanner({ path }: { path: string }) {
     <div className="notice banner" role="status">
       <I.Globe size={16} />
       <span style={{ flex: 1 }}>You opened this console at <b className="mono">{here}</b>. Use it as this server's outside address, so apps get it too?</span>
-      <Link to={`/outside?address=${encodeURIComponent(here)}`} className="btn small primary">Set up</Link>
+      <Link to={`/outside?${FILL_IN_DOMAIN_HERE}`} className="btn small primary">Set up</Link>
       <button type="button" className="link-btn" onClick={dismiss}>Not now</button>
     </div>
   )

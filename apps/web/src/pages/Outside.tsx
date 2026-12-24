@@ -398,8 +398,11 @@ function AddressBox({ view, onChanged, onChange }: { view: OutsideView; onChange
   )
 }
 
+/** On a link here, asks for the domain the console is open at to be filled in. Never the address itself: a link could name anyone's. */
+export const FILL_IN_DOMAIN_HERE = 'here'
+
 export function OutsidePage() {
-  const prefill = new URLSearchParams(window.location.search).get('address') ?? ''
+  const prefill = new URLSearchParams(window.location.search).has(FILL_IN_DOMAIN_HERE) ? (domainHere() ?? '') : ''
   const [view, setView] = useState<OutsideView | null>(null)
   const [address, setAddress] = useState(prefill)
   const [error, setError] = useState<string | null>(null)
