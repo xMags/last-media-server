@@ -3,6 +3,7 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { SESSION_COOKIE, SESSION_TTL_MS, resolveSession } from '../auth/sessions.js'
 import { type AppDeps, type AppEnv, forwardedTrusted } from '../context.js'
 import { ApiError } from '../http/errors.js'
+import { requireJson } from '../http/validate.js'
 
 /**
  * Anyone signed in to the console: the owner, or a member who came in through
@@ -75,10 +76,7 @@ export function sameOriginWrites(deps: Pick<AppDeps, 'db'>): MiddlewareHandler {
         throw new ApiError(403, 'bad_origin', 'This request came from another site.')
       }
     }
-    const hasBody = method !== 'DELETE'
-    if (hasBody && !c.req.header('content-type')?.toLowerCase().startsWith('application/json')) {
-      throw new ApiError(415, 'json_required', 'Send the request as JSON.')
-    }
+    if (method !== 'DELETE') requireJson(c)
     await next()
   }
 }

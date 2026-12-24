@@ -8,7 +8,7 @@ import { getSetting } from '../config/settings.js'
 import { type AppDeps, clientIp, forwardedTrusted } from '../context.js'
 import { accessKeys, lmpLikes, lmpPlaylistTracks, lmpPlaylists, lmpPlays, lmpPreferences } from '../db/schema.js'
 import { ApiError } from '../http/errors.js'
-import { readJson } from '../http/validate.js'
+import { readJson, requireJson } from '../http/validate.js'
 import { serveFile } from '../media/range.js'
 import { type TrackRow, albumCover, allTracks, lyricsOf, randomTracks, searchTracks, trackById, tracksOfArtist } from '../music/catalog.js'
 import { audioFormat } from '../music/audioFormat.js'
@@ -119,6 +119,8 @@ export function accountRoutes(deps: AppDeps) {
   // ---- Signing in and out ---------------------------------------------------------
 
   app.post('/auth/password', async (c) => {
+    // Or a web page the person opens could use up their sign-in attempts.
+    requireJson(c)
     const body = await readJson(c, PasswordBody)
     const checked = await deps.passwordSignIn.check(body.name, body.password, clientIp(c, deps))
     if (!checked.ok) {

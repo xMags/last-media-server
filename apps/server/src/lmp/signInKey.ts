@@ -74,12 +74,16 @@ export function playerSignInRoutes(deps: AppDeps) {
 
   /** Trades the Player's sign-in token for a new key. */
   app.post('/key', async (c) => {
+    // Not an attempt, so not counted: any web page can make a browser send this much.
+    const token = bearer(c.req.header('authorization'))
+    if (!token) throw new ApiError(401, 'unauthorized', 'This sign-in has expired. Sign in again.')
+
     const ip = limitKey(clientIp(c, deps))
     // Checked and counted before any await, so a burst can't all slip under the limit.
     const wait = attempts.retryAfter(ip)
     if (wait > 0) throw new ApiError(429, 'too_many_attempts', 'Too many sign-ins. Try again later.', { 'Retry-After': String(wait) })
     attempts.hit(ip)
-    const found = await deps.oidc.findClientToken(bearer(c.req.header('authorization')), LMP_CLIENT_ID)
+    const found = await deps.oidc.findClientToken(token, LMP_CLIENT_ID)
     if (!found) throw new ApiError(401, 'unauthorized', 'This sign-in has expired. Sign in again.')
     const key = spendTokenOnKey(db, found.tokenId, found.user.id, deps.now())
     if (!key) throw new ApiError(401, 'unauthorized', 'This sign-in has expired. Sign in again.')

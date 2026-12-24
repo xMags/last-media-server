@@ -96,6 +96,15 @@ describe('Last Music Player account API', () => {
     expect(last).toBe(429)
   })
 
+  it("doesn't let a web page use up someone's sign-in attempts", async () => {
+    const { s } = await setup()
+    const body = JSON.stringify({ name: 'Dev', password: 'a guess' })
+    const headers = { 'content-type': 'text/plain', origin: 'https://elsewhere.test' }
+    for (let i = 0; i < 12; i++) expect((await s.request('/v1/auth/password', { body, headers })).status).toBe(415)
+    for (let i = 0; i < 25; i++) expect((await s.request('/v1/sign-in/key', { method: 'POST', headers })).status).toBe(401)
+    expect((await s.request('/v1/auth/password', { body: { name: 'Dev', password: 'correct horse' } })).status).toBe(201)
+  })
+
   it('lists every song with cover links and durable links', async () => {
     const { library } = await setup()
     const lib = await library()
