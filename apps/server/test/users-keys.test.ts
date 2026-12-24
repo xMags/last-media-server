@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { resolveKey } from '../src/auth/keys.js'
+import { libraries } from '../src/db/schema.js'
 import { makeServer } from './helpers.js'
 
 describe('users', () => {
@@ -27,6 +28,19 @@ describe('users', () => {
     expect((await s.request(`/api/users/${maya.id}`, { method: 'DELETE', cookie })).status).toBe(204)
     const list = await (await s.request('/api/users', { cookie })).json()
     expect(list.map((u: { name: string }) => u.name)).toEqual(['Dev'])
+  })
+
+  it("changes only a member's libraries", async () => {
+    const s = makeServer()
+    const cookie = await s.claim()
+    s.deps.db.insert(libraries).values({ publicId: 'films', name: 'Films', kind: 'movies', createdAt: new Date() }).run()
+    const member = await (await s.request('/api/users', { body: { name: 'Sam', allLibraries: false }, cookie })).json()
+
+    const given = await s.request(`/api/users/${member.id}`, { method: 'PATCH', body: { libraryIds: ['films'] }, cookie })
+    expect(given.status).toBe(200)
+    expect(await given.json()).toMatchObject({ name: 'Sam', allLibraries: false, libraryIds: ['films'] })
+    const taken = await s.request(`/api/users/${member.id}`, { method: 'PATCH', body: { libraryIds: [] }, cookie })
+    expect(await taken.json()).toMatchObject({ libraryIds: [] })
   })
 
   it("won't remove the owner or limit the owner's libraries", async () => {

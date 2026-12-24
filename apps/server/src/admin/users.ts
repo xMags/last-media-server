@@ -110,12 +110,10 @@ export function userRoutes(deps: AppDeps) {
     const libIds = body.libraryIds ? resolveLibraryIds(db, body.libraryIds) : null
     try {
       const updated = db.transaction((tx) => {
+        // Both are always written: an update with no values fails, as one of only the libraries would be.
         const row = tx
           .update(users)
-          .set({
-            ...(body.name !== undefined && { name: body.name }),
-            ...(body.allLibraries !== undefined && { allLibraries: body.allLibraries }),
-          })
+          .set({ name: body.name ?? u.name, allLibraries: body.allLibraries ?? u.allLibraries })
           .where(eq(users.id, u.id))
           .returning()
           .get()
