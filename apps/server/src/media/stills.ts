@@ -183,12 +183,19 @@ function bothJpeg(parts: Record<StillKind, string>): boolean {
   return KINDS.every((k) => readJpeg(parts[k]) !== null)
 }
 
+/** The most pixels a frame may have, a little over 8K. ffmpeg refuses larger ones, which could fill the memory. */
+const MAX_FRAME_PIXELS = 40_000_000
+/** Frames are shrunk to fit a square of this many pixels a side: more than either picture needs. */
+const WORKING_SIDE = 1920
+const SHRINK = `min(1,${WORKING_SIDE}/max(iw*sar,ih))`
+
 /**
  * One frame, chosen as the clearest of about a second of video from the
  * start time, turned into the 600x900 poster and a wide frame up to 1280 px.
+ * Shrunk first, because `thumbnail` holds all the frames it chooses from.
  */
 const FILTER = [
-  '[0:v]scale=trunc(iw*sar/2)*2:ih,setsar=1,thumbnail=24,split=3[a][b][c]',
+  `[0:v]scale='max(2,trunc(iw*sar*${SHRINK}/2)*2)':'max(2,trunc(ih*${SHRINK}))',setsar=1,thumbnail=24,split=3[a][b][c]`,
   '[a]scale=600:900:force_original_aspect_ratio=increase,crop=600:900,boxblur=24:2,eq=brightness=-0.08[bg]',
   '[b]scale=600:900:force_original_aspect_ratio=decrease[fg]',
   '[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[poster]',
@@ -203,7 +210,7 @@ export function createFfmpegStillMaker(log: Logger, binary = 'ffmpeg', timeoutMs
       if (missing) return resolve(false)
       const args = [
         '-nostdin', '-hide_banner', '-loglevel', 'error', '-threads', '2',
-        '-ss', String(atSec), '-i', input, '-an', '-sn', '-dn',
+        '-max_pixels', String(MAX_FRAME_PIXELS), '-ss', String(atSec), '-i', input, '-an', '-sn', '-dn',
         '-filter_complex', FILTER,
         '-map', '[poster]', '-frames:v', '1', '-q:v', '4', '-f', 'image2', '-update', '1', out.poster,
         '-map', '[wide]', '-frames:v', '1', '-q:v', '4', '-f', 'image2', '-update', '1', out.wide,

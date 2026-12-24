@@ -169,6 +169,18 @@ function hasFfmpeg(): boolean {
   }
 }
 
+const pictureSize = (file: string) =>
+  execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file]).toString().trim()
+
+/** The wide picture of a video that ffmpeg makes from `args`. */
+async function wideStillOf(args: string[], name: string) {
+  const dir = tempDir()
+  const clip = path.join(dir, name)
+  execFileSync('ffmpeg', ['-v', 'error', ...args, clip])
+  const stills = new VideoStills(path.join(dir, 'stills'), silentLogger, createFfmpegStillMaker(silentLogger))
+  return stills.get({ publicId: 'x', path: clip, size: fs.statSync(clip).size, mtimeMs: 1, durationSec: 1 }, 'wide')
+}
+
 describe.runIf(hasFfmpeg())('ffmpeg still maker', () => {
   it('makes a 600x900 poster and a wide frame from a real video', async () => {
     const dir = tempDir()
@@ -180,8 +192,21 @@ describe.runIf(hasFfmpeg())('ffmpeg still maker', () => {
     const wide = stills.local(s, 'wide')
     expect(poster).not.toBeNull()
     expect(wide).not.toBeNull()
-    const size = (f: string) => execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', f]).toString().trim()
-    expect(size(poster!.file)).toBe('600,900')
-    expect(size(wide!.file)).toBe('640,360')
+    expect(pictureSize(poster!.file)).toBe('600,900')
+    expect(pictureSize(wide!.file)).toBe('640,360')
+  }, 30_000)
+
+  it.each([
+    ['a 4K frame', '3840x2160', '1/1', '1280,720'],
+    ['a phone video', '1080x1920', '1/1', '1080,1920'],
+    ['stretched DVD pixels', '720x576', '64/45', '1024,576'],
+  ])('keeps the shape of %s', async (_name, size, pixelShape, expected) => {
+    const wide = await wideStillOf(['-f', 'lavfi', '-i', `testsrc=duration=1.2:size=${size}:rate=25`, '-vf', `setsar=${pixelShape}`, '-pix_fmt', 'yuv420p', '-preset', 'ultrafast'], 'clip.mp4')
+    expect(wide && pictureSize(wide.file)).toBe(expected)
+  }, 30_000)
+
+  it('refuses frames far larger than any real video', async () => {
+    const wide = await wideStillOf(['-f', 'lavfi', '-i', 'color=gray:size=8000x6000:rate=1', '-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '31'], 'huge.mkv')
+    expect(wide).toBeNull()
   }, 30_000)
 })
