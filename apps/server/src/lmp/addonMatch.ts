@@ -33,7 +33,7 @@ const PLAYER_EXTENSIONS = new Set([
 
 const BRACKETED = /[([][^)\]]*[)\]]/g
 const GUEST_CREDIT = /\s(?:feat|ft|featuring)\b.*$/i
-const TITLE_PART_BREAK = /\s[-–—|]\s/
+const TITLE_PART_BREAK = /\s[-\u2013\u2014|]\s/
 const ARTIST_BREAK = /[,;&]|\s(?:feat|ft|featuring|and|x)\b\.?/i
 
 export function findCandidates(db: Db, libIds: number[], wanted: WantedSong): TrackRow[] {
