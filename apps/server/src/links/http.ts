@@ -15,6 +15,8 @@ import { Agent, fetch as undiciFetch } from 'undici'
 const MAX_REDIRECTS = 3
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 const PRIVATE_ADDRESS_CODE = 'EPRIVATE'
+const DEFAULT_TIMEOUT_MS = 8000
+const DEFAULT_MAX_BYTES = 2 * 1024 * 1024
 
 const PRIVATE_V4: Array<[string, number]> = [
   ['0.0.0.0', 8],
@@ -143,7 +145,7 @@ export class LinkError extends Error {
 }
 
 export interface LinkRequest {
-  method?: 'GET' | 'POST'
+  method?: 'GET' | 'HEAD' | 'POST'
   body?: unknown
   headers?: Record<string, string>
   timeoutMs?: number
@@ -155,52 +157,63 @@ export interface LinkRequest {
    * request reach private addresses. Left out, it is looked up now, as for a new service.
    */
   onHomeNetwork?: boolean
+  /** With `onHomeNetwork`: the one host that may be private. Left out, any address the service leads to may be. */
+  homeHost?: string
 }
 
 export type FetchLike = typeof fetch
 
+/** A linked service's answer to a request, as JSON; one deadline covers all of it. */
+export async function fetchJson(url: string, req: LinkRequest = {}, doFetch?: FetchLike): Promise<unknown> {
+  const res = await openAnswer(url, { ...req, signal: AbortSignal.timeout(req.timeoutMs ?? DEFAULT_TIMEOUT_MS) }, doFetch)
+  if (res.status === 401 || res.status === 403) throw new LinkError('The service refused the key.')
+  if (!res.ok) throw new LinkError(`The service answered with HTTP ${res.status}.`)
+  const answer = await readAnswer(res, req.maxBytes ?? DEFAULT_MAX_BYTES)
+  try {
+    return JSON.parse(answer.toString('utf8'))
+  } catch {
+    throw new LinkError("The service's answer wasn't valid JSON.")
+  }
+}
+
 /**
+ * Sends a request and returns the answer with its body unread, whatever its status. `signal`
+ * ends the request and the body alike. Redirects are followed under the rules above.
+ *
  * `doFetch` is for tests. Without it, a service on the home network (as the owner
  * linked it) is fetched normally, and one on the internet through publicOnlyFetch,
  * so neither it nor a redirect can be turned towards the home network later.
  */
-export async function fetchJson(url: string, req: LinkRequest = {}, doFetch?: FetchLike): Promise<unknown> {
-  let parsed: URL
+export async function openAnswer(url: string, req: LinkRequest & { signal: AbortSignal }, doFetch?: FetchLike): Promise<Response> {
+  let current: URL
   try {
-    parsed = new URL(url)
+    current = new URL(url)
   } catch {
     throw new LinkError('The address is not valid.')
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new LinkError('Only http and https addresses work.')
-  const maxBytes = req.maxBytes ?? 2 * 1024 * 1024
+  if (current.protocol !== 'http:' && current.protocol !== 'https:') throw new LinkError('Only http and https addresses work.')
   const resolve = req.resolve ?? systemResolve
   const onHomeNetwork = req.onHomeNetwork ?? (await isHomeService(url, resolve)) ?? false
-  const send: FetchLike = doFetch ?? (onHomeNetwork ? fetch : publicOnlyFetch)
-  // One deadline for the whole request, redirects included.
-  const signal = AbortSignal.timeout(req.timeoutMs ?? 8000)
-  let res: Response
-  let current = parsed
+  const mayBePrivate = (target: URL) => onHomeNetwork && (req.homeHost === undefined || target.hostname === req.homeHost)
   let method = req.method ?? 'GET'
   let body = req.body
   let headers: Record<string, string> = { accept: 'application/json', 'user-agent': 'LastMediaServer', ...req.headers }
   for (let hop = 0; ; hop++) {
+    const send: FetchLike = doFetch ?? (mayBePrivate(current) ? fetch : publicOnlyFetch)
+    let res: Response
     try {
       res = await send(current, {
         method,
         redirect: 'manual',
-        signal,
+        signal: req.signal,
         headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json' }) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       })
     } catch (err) {
-      if (err instanceof LinkError) throw err
-      if (isPrivateRefusal(err)) {
-        throw new LinkError('That name leads to a private network. For a service at home, use its IP address, such as http://192.168.1.5:8080.')
-      }
-      const name = (err as Error).name
-      throw new LinkError(name === 'TimeoutError' || name === 'AbortError' ? 'The service took too long to answer.' : "Couldn't reach the service.")
+      throw asLinkError(err)
     }
-    if (!REDIRECTS.has(res.status)) break
+    if (!REDIRECTS.has(res.status)) return res
+    await res.body?.cancel()
     const location = res.headers.get('location')
     if (!location) throw new LinkError('The service redirected without saying where.')
     if (hop >= MAX_REDIRECTS) throw new LinkError('The service redirected too many times.')
@@ -211,7 +224,7 @@ export async function fetchJson(url: string, req: LinkRequest = {}, doFetch?: Fe
       throw new LinkError('The service redirected to an address that is not valid.')
     }
     if (next.protocol !== 'http:' && next.protocol !== 'https:') throw new LinkError('The service redirected to an address that is not http or https.')
-    if (!onHomeNetwork && (await addressesOf(next.hostname, resolve)).some(isPrivateAddress)) {
+    if (!mayBePrivate(next) && (await addressesOf(next.hostname, resolve)).some(isPrivateAddress)) {
       throw new LinkError('The service redirected to a private address.')
     }
     // Keys go only to the host they were meant for, and never on from https to plain http; 303 asks for a plain GET.
@@ -220,23 +233,27 @@ export async function fetchJson(url: string, req: LinkRequest = {}, doFetch?: Fe
       headers = Object.fromEntries(Object.entries(headers).filter(([k]) => k.toLowerCase() !== 'authorization'))
     }
     if (res.status === 303) {
-      method = 'GET'
+      if (method === 'POST') method = 'GET'
       body = undefined
     }
-    await res.body?.cancel()
     current = next
   }
-  if (res.status === 401 || res.status === 403) throw new LinkError('The service refused the key.')
-  if (!res.ok) throw new LinkError(`The service answered with HTTP ${res.status}.`)
+}
+
+/** The whole body of an answer, refused when it is larger than `maxBytes`. */
+export async function readAnswer(res: Response, maxBytes: number): Promise<Buffer> {
   const declared = Number(res.headers.get('content-length') ?? 0)
-  if (declared > maxBytes) throw new LinkError('The service sent too much data.')
+  if (declared > maxBytes) {
+    await res.body?.cancel()
+    throw new LinkError('The service sent too much data.')
+  }
   const reader = res.body?.getReader()
   if (!reader) throw new LinkError('The service sent an empty answer.')
   const chunks: Uint8Array[] = []
   let total = 0
   for (;;) {
     const { done, value } = await reader.read()
-    if (done) break
+    if (done) return Buffer.concat(chunks)
     total += value.byteLength
     if (total > maxBytes) {
       await reader.cancel()
@@ -244,11 +261,16 @@ export async function fetchJson(url: string, req: LinkRequest = {}, doFetch?: Fe
     }
     chunks.push(value)
   }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    throw new LinkError("The service's answer wasn't valid JSON.")
+}
+
+/** Why a request failed, in words for the owner. */
+function asLinkError(err: unknown): LinkError {
+  if (err instanceof LinkError) return err
+  if (isPrivateRefusal(err)) {
+    return new LinkError('That name leads to a private network. For a service at home, use its IP address, such as http://192.168.1.5:8080.')
   }
+  const name = (err as Error).name
+  return new LinkError(name === 'TimeoutError' || name === 'AbortError' ? 'The service took too long to answer.' : "Couldn't reach the service.")
 }
 
 /** Whether publicOnlyFetch gave up because the name led to a private address. */

@@ -203,27 +203,25 @@ describe('linked music providers in Last Music Player', () => {
   it('merges search results, drops foreign catalogue ids and rewrites artwork', async () => {
     const { s, cookie, lmp } = await setup(providerRoutes())
     const link = await (await s.request('/api/links', { body: { url: P, token: 'linked-secret' }, cookie })).json()
+    // relay.test.ts reads the picture through the address it gets here.
     const { results } = await (await s.request('/v1/search?q=far', { headers: { authorization: `Bearer ${lmp}` } })).json()
     expect(results).toHaveLength(2)
     expect(results[0]).toMatchObject({ sourceUrl: SRC, title: 'Far Song', provider: 'radio' })
     expect(results[0].catalogId).toBeUndefined()
     expect(results[0].albumCatalogId).toBeUndefined()
     expect(results[0].artworkUrl).toBe(`http://lms.test/v1/artwork/x-${link.id}?p=${encodeURIComponent('/v1/artwork/abc?size=300')}`)
-    const art = await s.request(`${new URL(results[0].artworkUrl).pathname}${new URL(results[0].artworkUrl).search}&access_token=${lmp}`)
-    expect(art.status).toBe(302)
-    expect(art.headers.get('location')).toBe(`${P}/v1/artwork/abc?size=300&access_token=linked-secret`)
   })
 
-  it('resolves a linked track to a stream that redirects to the provider', async () => {
-    const { s, cookie, lmp } = await setup(providerRoutes())
+  it('resolves a linked track to a stream on this server', async () => {
+    const { s, cookie, lmp, fake } = await setup({ ...providerRoutes(), [`${P}/v1/stream/abc`]: () => new Response('song', { headers: { 'content-type': 'audio/mpeg' } }) })
     await s.request('/api/links', { body: { url: P, token: 'linked-secret' }, cookie })
     const r = await (await s.request('/v1/resolve', { body: { url: SRC }, headers: { authorization: `Bearer ${lmp}` } })).json()
     expect(r.results[0].sourceUrl).toBe(SRC)
     expect(r.result.streamUrl).toBe(`http://lms.test/v1/stream/linked?url=${encodeURIComponent(SRC)}`)
     const stream = await s.request(`/v1/stream/linked?url=${encodeURIComponent(SRC)}&access_token=${lmp}`)
-    expect(stream.status).toBe(302)
-    expect(stream.headers.get('location')).toBe(`${P}/v1/stream/abc?access_token=linked-secret`)
-    // Without our key, nothing is sent on.
+    expect([stream.status, await stream.text()]).toEqual([200, 'song'])
+    expect(fake.calls.at(-1)).toBe(`${P}/v1/stream/abc?access_token=linked-secret`)
+    // Without our key, nothing is passed on.
     expect((await s.request(`/v1/stream/linked?url=${encodeURIComponent(SRC)}`)).status).toBe(401)
     expect((await s.request('/v1/resolve', { body: { url: 'https://music.example.com/unknown' }, headers: { authorization: `Bearer ${lmp}` } })).status).toBe(404)
   })

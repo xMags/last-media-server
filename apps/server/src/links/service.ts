@@ -4,9 +4,12 @@ import { openText } from '../auth/crypto.js'
 import type { Db } from '../db/client.js'
 import { linkedServices } from '../db/schema.js'
 import type { Logger } from '../log.js'
-import { AnswerCache, type FetchLike, LinkError, type LinkRequest, type Resolve, TtlCache, fetchJson, isHomeService } from './http.js'
+import { AnswerCache, type FetchLike, LinkError, type LinkRequest, type Resolve, TtlCache, fetchJson, isHomeService, openAnswer } from './http.js'
+import { type MediaRequest, relayCover, relaySong, songRequestHeaders } from './relay.js'
 
 export const LINK_TOKEN_PURPOSE = 'link-token'
+/** How long a linked service gets to start sending a song, or to send a whole cover. */
+const MEDIA_TIMEOUT_MS = 30_000
 
 export type LinkRow = typeof linkedServices.$inferSelect
 
@@ -202,6 +205,8 @@ export interface LinkDeps {
 export class LinkedServices {
   /** Which linked provider a foreign track link came from. */
   private owners = new TtlCache<number>(6 * 60 * 60 * 1000, 20_000)
+  /** Where linked songs are, without keys; addresses a service signs for a while outlast this. */
+  private songAddresses = new TtlCache<{ linkId: number; address: string }>(5 * 60 * 1000, 2000)
   private streams = new AnswerCache<unknown>(60 * 1000)
   private catalogs = new AnswerCache<unknown>(5 * 60 * 1000)
   private metas = new AnswerCache<{ meta: Record<string, unknown> } | null>(10 * 60 * 1000)
@@ -494,37 +499,85 @@ export class LinkedServices {
   }
 
   /**
-   * Where a player should fetch a linked track from: the provider's own stream
-   * address with its key added. The bytes go from that service to the player.
+   * A linked song, passed on through this server, so an app sees neither the service's address
+   * nor its key; null when no linked service has it.
    */
-  async streamLocation(sourceUrl: string): Promise<string | null> {
-    const r = await this.providerResolve(sourceUrl)
-    if (!r) return null
-    const target = r.streamUrl ?? `${r.link.url}/v1/stream/remote?url=${encodeURIComponent(sourceUrl)}`
-    let url: URL
-    try {
-      url = new URL(target, r.link.url)
-    } catch {
-      return null
+  async openSong(sourceUrl: string, request: MediaRequest): Promise<Response | null> {
+    // An app asks again for every jump within a song, so where it is gets remembered for a while.
+    const known = this.songAddresses.get(sourceUrl)
+    const knownLink = this.enabled('provider').find((l) => l.id === known?.linkId)
+    if (known && knownLink) {
+      const song = await this.relaySongFrom(knownLink, known.address, request).catch(() => null)
+      if (song) return song
     }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-    // The key goes only to the server it belongs to: a stream address on another host (a CDN, say) is passed as given.
-    return url.origin === new URL(r.link.url).origin ? withToken(url.toString(), this.token(r.link)) : url.toString()
+
+    const found = await this.songAddress(sourceUrl)
+    if (!found) return null
+    this.songAddresses.set(sourceUrl, { linkId: found.link.id, address: found.address })
+    return this.relaySongFrom(found.link, found.address, request)
   }
 
-  /** An artwork address on a linked provider, for a path it handed out under /v1/artwork. */
-  artworkLocation(linkPublicId: string, pathAndQuery: string): string | null {
+  /** Where a linked song is, without the service's key: its own stream address, or one on another host (a CDN, say). */
+  private async songAddress(sourceUrl: string): Promise<{ link: LinkRow; address: string } | null> {
+    const found = await this.providerResolve(sourceUrl)
+    if (!found) return null
+    const address = found.streamUrl ?? `${found.link.url}/v1/stream/remote?url=${encodeURIComponent(sourceUrl)}`
+    return { link: found.link, address }
+  }
+
+  private async relaySongFrom(link: LinkRow, address: string, request: MediaRequest): Promise<Response | null> {
+    // The key goes only to the server it belongs to.
+    const isOwnAddress = URL.parse(address)?.origin === new URL(link.url).origin
+    const url = isOwnAddress ? withToken(address, this.token(link)) : address
+
+    if (request.signal.aborted) throw new LinkError('The app stopped waiting.')
+    // Both apply only until the song starts: the rest is read as it plays, and dropped by the reader when the app leaves.
+    const start = new AbortController()
+    const giveUp = () => start.abort()
+    const timer = setTimeout(giveUp, MEDIA_TIMEOUT_MS)
+    request.signal.addEventListener('abort', giveUp)
+    try {
+      const answer = await this.openMedia(link, url, songRequestHeaders(request), start.signal, request.method)
+      return await relaySong(answer)
+    } finally {
+      clearTimeout(timer)
+      request.signal.removeEventListener('abort', giveUp)
+    }
+  }
+
+  /** A cover of a linked service, for a path it handed out under /v1/artwork, passed on the same way. */
+  async openCover(linkPublicId: string, pathAndQuery: string, signal: AbortSignal): Promise<Response | null> {
     if (!/^\/v1\/artwork[/?]/i.test(pathAndQuery) || pathAndQuery.includes('..')) return null
     const link = this.enabled('provider').find((l) => l.publicId === linkPublicId)
     if (!link) return null
-    return withToken(`${link.url}${pathAndQuery}`, this.token(link))
+    const url = withToken(`${link.url}${pathAndQuery}`, this.token(link))
+    const untilDone = AbortSignal.any([AbortSignal.timeout(MEDIA_TIMEOUT_MS), signal])
+    return relayCover(await this.openMedia(link, url, { accept: 'image/*' }, untilDone))
+  }
+
+  /**
+   * Opens a song or cover of a linked service. A service at home may use private addresses only
+   * on its own host: it can be asked about any address by anyone with a key, and must not get
+   * this server to open one elsewhere on the home network for them.
+   */
+  private async openMedia(link: LinkRow, url: string, headers: Record<string, string>, signal: AbortSignal, method = 'GET'): Promise<Response> {
+    const { resolve, fetch: doFetch } = this.deps
+    const request = {
+      method: method === 'HEAD' ? ('HEAD' as const) : ('GET' as const),
+      headers,
+      resolve,
+      onHomeNetwork: await this.isOnHomeNetwork(link),
+      homeHost: new URL(link.url).hostname,
+      signal,
+    }
+    return openAnswer(url, request, doFetch)
   }
 
   /**
    * Artwork in a linked provider's results. The Player sends any address
    * containing /v1/artwork to the server it is set up with, so a linked
-   * provider's own artwork paths are rewritten to come through ours (as a
-   * redirect, not a relay). Other addresses pass through unchanged.
+   * provider's own artwork paths are rewritten to come through ours
+   * (openCover). Other addresses pass through unchanged.
    */
   artworkFor(link: LinkRow, artworkUrl: string | undefined, origin: string): string | undefined {
     if (!artworkUrl) return undefined

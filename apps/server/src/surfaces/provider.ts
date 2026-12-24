@@ -26,6 +26,7 @@ import {
 } from '../music/catalog.js'
 import { releaseType } from '../music/releaseType.js'
 import { audioFormat } from '../music/audioFormat.js'
+import { LinkError } from '../links/http.js'
 import type { ProviderTrack } from '../links/service.js'
 import type { linkedServices } from '../db/schema.js'
 import { publicOrigin, serverId } from './common.js'
@@ -76,6 +77,17 @@ export function providerRoutes(deps: AppDeps) {
 
   /** Where a song's files may really be: in its own library's folders. */
   const areaOf = (song: Pick<TrackRow, 'libraryId'>) => libraryArea(db, deps.env.mediaRoot, song.libraryId)
+
+  /** A linked service's song or cover; trouble over there is answered as such. */
+  const linkedMedia = async (opening: Promise<Response | null>): Promise<Response> => {
+    const media = await opening.catch((err: unknown) => {
+      const reason = err instanceof LinkError ? err.message : 'The service could not be read.'
+      deps.log.debug('Linked music failed', { error: reason })
+      throw new ApiError(502, 'linked_service_failed', reason)
+    })
+    if (!media) throw notFound()
+    return media
+  }
 
   const artwork = (origin: string, albumId: string, hasCover: number) => (hasCover ? `${origin}/v1/artwork/${albumId}` : undefined)
 
@@ -191,7 +203,7 @@ export function providerRoutes(deps: AppDeps) {
       const r = await deps.links.providerResolve(url)
       if (!r) throw notFound()
       const json = linkedJson(origin, r.link, r.track ?? { sourceUrl: url })
-      // The Player streams through us; the stream route sends it on to the linked service.
+      // The Player streams through us; the stream route reads the song from the linked service.
       return c.json({ result: { ...json, streamUrl: `${origin}/v1/stream/linked?url=${encodeURIComponent(url)}` }, results: [json] })
     }
     const list = ref?.kind === 'track' ? [trackById(db, libIds, ref.id)].filter((t) => t !== undefined) : ref?.kind === 'album' ? tracksOfAlbum(db, libIds, ref.id).slice(0, 1) : []
@@ -259,22 +271,14 @@ export function providerRoutes(deps: AppDeps) {
     const track = id ? trackById(db, libIds, id) : undefined
     if (track) return serveFile(track.path, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), within: areaOf(track) })
     const url = c.req.query('url')
-    if (!fromId && isForeign(url)) {
-      // A linked service's track: the player is sent there, the bytes never pass through here.
-      const location = await deps.links.streamLocation(url)
-      if (location) return c.redirect(location, 302)
-    }
-    throw notFound()
+    if (fromId || !isForeign(url)) throw notFound()
+    return linkedMedia(deps.links.openSong(url, { method: c.req.method, range: c.req.header('range'), ifRange: c.req.header('if-range'), signal: c.req.raw.signal }))
   })
 
   app.on(['GET', 'HEAD'], '/artwork/:albumId', async (c) => {
     const libIds = auth(c)
     const linkId = /^x-([0-9A-Za-z]{16})$/.exec(c.req.param('albumId'))?.[1]
-    if (linkId) {
-      const location = deps.links.artworkLocation(linkId, c.req.query('p') ?? '')
-      if (!location) throw notFound()
-      return c.redirect(location, 302)
-    }
+    if (linkId) return linkedMedia(deps.links.openCover(linkId, c.req.query('p') ?? '', c.req.raw.signal))
     const res = await albumCover(db, libIds, c.req.param('albumId'), c.req.method, deps.env.mediaRoot)
     if (!res) throw notFound()
     return res

@@ -325,8 +325,8 @@ export const tracks = sqliteTable(
 
 /**
  * Other servers the owner links by address. Their results are merged into
- * ours and their streams play straight from them; this server never carries
- * their media.
+ * ours. Videos play straight from them; music is passed on by this server
+ * (links/relay.ts).
  */
 export const LINK_KINDS = ['addon', 'provider'] as const
 export const linkedServices = sqliteTable('linked_services', {

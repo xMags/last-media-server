@@ -451,7 +451,7 @@ export function LinkedDetailPage({ id }: { id: string }) {
           {facts && facts.types.length > 0 && <><dt>For</dt><dd>{typeNames(facts.types).join(' · ')}</dd></>}
           {addon && <><dt>Offers</dt><dd>{offers(link).join(' · ') || <span className="muted">Not read yet</span>}</dd></>}
           {catalogs.length > 0 && <><dt>Catalogs</dt><dd><CatalogList catalogs={catalogs} /></dd></>}
-          {!addon && <><dt>Key</dt><dd>{link.hasToken ? 'Saved, encrypted. Apps play straight from the service with it, so people with a key to this server can see it.' : <span className="muted">None</span>}</dd></>}
+          {!addon && <><dt>Key</dt><dd>{link.hasToken ? 'Saved, encrypted. Its music plays through this server, so apps never see the key.' : <span className="muted">None</span>}</dd></>}
           <dt>Last answered</dt>
           <dd>
             {link.lastError ? <span style={{ color: 'var(--danger-ink)' }}>{link.lastError}</span> : link.lastCheckAt ? formatWhen(link.lastCheckAt) : <span className="muted">Not checked yet</span>}
