@@ -43,6 +43,18 @@ describe('sign-in limits', () => {
     expect((await signIn.check('Dev', 'correct horse', '198.51.100.1')).ok).toBe(true)
   })
 
+  it("doesn't let one person's sign-in lift the limit on guessing at another", async () => {
+    const s = makeServer()
+    await s.claim('Dev', 'correct horse')
+    const signIn = new PasswordSignIn(s.deps.db)
+    const passwordHash = s.deps.db.select().from(users).get()!.passwordHash
+    s.deps.db.insert(users).values({ publicId: 'sam', name: 'Sam', role: 'member', passwordHash, createdAt: new Date() }).run()
+    expect((await signIn.check('Sam', 'correct horse', '198.51.100.1')).ok).toBe(true)
+    for (let i = 0; i < 100; i++) await signIn.check('Nobody', 'x', `203.0.113.${i % 250}`)
+    expect((await signIn.check('Dev', 'a guess', '198.51.100.1') as { retryAfter: number }).retryAfter).toBeGreaterThan(0)
+    expect((await signIn.check('Sam', 'correct horse', '198.51.100.1')).ok).toBe(true)
+  })
+
   it('takes back the count of a correct sign-in', async () => {
     const s = makeServer()
     await s.claim('Dev', 'correct horse')

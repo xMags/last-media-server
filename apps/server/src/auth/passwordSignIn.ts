@@ -9,9 +9,9 @@ const WINDOW_MS = 15 * 60 * 1000
 
 export type PasswordCheck = { ok: true; user: UserRow } | { ok: false; retryAfter: number }
 
-/** How long an address that signed in correctly stays exempt from the all-address ceiling. */
+/** How long an address someone signed in from stays exempt from the all-address ceiling, for that person. */
 const KNOWN_GOOD_MS = 30 * 24 * 60 * 60 * 1000
-const KNOWN_GOOD_MAX = 1000
+const KNOWN_GOOD_MAX_PER_PERSON = 50
 
 /** The per-address key: IPv4 as is, IPv6 by its /64, since one home or host is handed a whole /64. */
 export function limitKey(ip: string): string {
@@ -33,26 +33,30 @@ export function limitKey(ip: string): string {
 export class PasswordSignIn {
   private readonly perIp = new FixedWindowLimiter(10, WINDOW_MS)
   private readonly overall = new FixedWindowLimiter(100, WINDOW_MS)
-  /** Addresses that signed in correctly lately: a flood of guesses from elsewhere doesn't lock them out. */
-  private readonly knownGood = new Map<string, number>()
+  /**
+   * Addresses each person (by row id) signed in from lately, and until when they count: a flood
+   * of guesses from elsewhere doesn't lock them out there. Kept per person, so signing in to
+   * one's own account never lifts the ceiling on guessing at someone else's.
+   */
+  private readonly knownGood = new Map<number, Map<string, number>>()
 
   constructor(private readonly db: Db, private readonly now: () => number = Date.now) {}
 
   /** `retryAfter` is 0 for a wrong name or password, or the seconds to wait when over the limit. */
   async check(name: string, password: string, ip: string): Promise<PasswordCheck> {
     const key = limitKey(ip)
-    const good = (this.knownGood.get(key) ?? 0) > this.now()
+    const user = this.db
+      .select()
+      .from(users)
+      .where(sql`lower(${users.name}) = lower(${name})`)
+      .get()
+    const good = user !== undefined && this.isKnownGood(user.id, key)
     const wait = Math.max(this.perIp.retryAfter(key), good ? 0 : this.overall.retryAfter('all'))
     if (wait > 0) return { ok: false, retryAfter: wait }
     // Counted before the slow password check, so a burst of simultaneous guesses can't all slip
     // under the limit; a correct password takes its count back.
     this.perIp.hit(key)
     this.overall.hit('all')
-    const user = this.db
-      .select()
-      .from(users)
-      .where(sql`lower(${users.name}) = lower(${name})`)
-      .get()
     let ok = false
     if (user?.passwordHash) {
       ok = await verifyPassword(user.passwordHash, password)
@@ -65,7 +69,7 @@ export class PasswordSignIn {
     // before it, or one working account would give its address unlimited guesses at others.
     this.perIp.undo(key)
     this.overall.undo('all')
-    this.rememberGood(key)
+    this.rememberGood(user.id, key)
     return { ok: true, user }
   }
 
@@ -79,9 +83,16 @@ export class PasswordSignIn {
     return !!row && row.passwordHash === user.passwordHash
   }
 
-  private rememberGood(key: string): void {
-    this.knownGood.delete(key)
-    if (this.knownGood.size >= KNOWN_GOOD_MAX) this.knownGood.delete(this.knownGood.keys().next().value!)
-    this.knownGood.set(key, this.now() + KNOWN_GOOD_MS)
+  private isKnownGood(userId: number, address: string): boolean {
+    return (this.knownGood.get(userId)?.get(address) ?? 0) > this.now()
+  }
+
+  private rememberGood(userId: number, address: string): void {
+    const addresses = this.knownGood.get(userId) ?? new Map<string, number>()
+    this.knownGood.set(userId, addresses)
+
+    addresses.delete(address)
+    if (addresses.size >= KNOWN_GOOD_MAX_PER_PERSON) addresses.delete(addresses.keys().next().value!)
+    addresses.set(address, this.now() + KNOWN_GOOD_MS)
   }
 }
