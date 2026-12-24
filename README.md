@@ -18,9 +18,9 @@ link.
 
 - **Films and TV** for Halo, as a Stremio-protocol add-on: catalogues, search,
   your files as streams on matching titles, sidecar subtitles.
-- **Music** for Last Music Player through its Provider API, and for Subsonic
-  and OpenSubsonic apps: browse, search, stream with seeking, covers, timed
-  lyrics.
+- **Music** for Last Music Player through its Provider API or as a
+  playback addon, and for Subsonic and OpenSubsonic apps: browse, search,
+  stream with seeking, covers, timed lyrics.
 - **A browser console** to add folders, fix unmatched titles, manage people and
   their keys, and manage add-ons: other servers you link, shown in the order
   and with the logos you choose.
@@ -69,6 +69,22 @@ shown under **Connect apps** in the console:
 - **Without an account:** choose **Create a Halo key** and paste the address it
   shows into Halo's add-ons. Your home network address works. The key is part
   of that address, so treat it like a password.
+
+## Use it as a playback addon in Last Music Player
+
+The Player can find music anywhere and play it from this server whenever your
+library has the song:
+
+1. In the console, open **Connect apps** and choose **Create a Last Music
+   Player key**.
+2. In the Player, open **Addons** and choose **Add a playback addon**.
+3. Enter `http://<your-server>:4810/player` at home, or
+   `https://<your-server>/player` from outside, and the key.
+
+It also adds rows to the Player's Home: recently added music, and, if you sign
+in to this server with the Player too, what you played and your playlists. Only
+your own files are offered, not songs from linked servers, and nothing is
+converted: AIFF, APE, WavPack, `.alac` and `.oga` files are left out.
 
 ## Reaching it from outside your home
 
