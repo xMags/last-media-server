@@ -34,27 +34,74 @@ describe('sign-in limits', () => {
     expect(results.filter((r) => !r.ok && r.retryAfter > 0)).toHaveLength(15)
   })
 
-  it('lets an address that signed in before past a flood of guesses from elsewhere', async () => {
-    const s = makeServer()
-    await s.claim('Dev', 'correct horse')
-    const signIn = new PasswordSignIn(s.deps.db)
-    expect((await signIn.check('Dev', 'correct horse', '198.51.100.1')).ok).toBe(true)
-    for (let i = 0; i < 100; i++) await signIn.check('Nobody', 'x', `203.0.113.${i % 250}`)
-    // A newcomer meets the all-address ceiling; the known address does not.
-    expect(await signIn.check('Dev', 'correct horse', '192.0.2.50')).toMatchObject({ ok: false })
-    expect((await signIn.check('Dev', 'correct horse', '198.51.100.1')).ok).toBe(true)
-  }, 60_000)
+  describe('during a flood of guesses at one name', () => {
+    /** Wrong passwords for `name`, one from each address, a few at a time as a flood arrives. */
+    const flood = async (signIn: PasswordSignIn, name: string, addresses: string[]) => {
+      let tried = 0
+      for (let i = 0; i < addresses.length; i += 10) {
+        const results = await Promise.all(addresses.slice(i, i + 10).map((address) => signIn.check(name, 'wrong guess', address)))
+        tried += results.filter((r) => !r.ok && r.retryAfter === 0).length
+      }
+      return tried
+    }
+    const oneNetwork = Array.from({ length: 120 }, (_, i) => `203.0.113.${i}`)
+    const manyNetworks = Array.from({ length: 450 }, (_, i) => `45.${Math.floor(i / 200)}.${i % 200}.7`)
 
-  it("doesn't let one person's sign-in lift the limit on guessing at another", async () => {
+    const twoPeople = async () => {
+      const s = makeServer()
+      await s.claim('Dev', 'correct horse')
+      const passwordHash = s.deps.db.select().from(users).get()!.passwordHash
+      s.deps.db.insert(users).values({ publicId: 'sam', name: 'Sam', role: 'member', passwordHash, createdAt: new Date() }).run()
+      return new PasswordSignIn(s.deps.db)
+    }
+    const isIn = async (signIn: PasswordSignIn, name: string, address: string) => (await signIn.check(name, 'correct horse', address)).ok
+
+    it('from a few networks, a new device elsewhere still gets in', async () => {
+      const signIn = await twoPeople()
+      expect(await flood(signIn, 'Dev', oneNetwork)).toBe(100)
+      expect(await isIn(signIn, 'Dev', '203.0.113.200')).toBe(false)
+      expect(await isIn(signIn, 'Dev', '192.0.2.50')).toBe(true)
+      // Nobody else is affected, wherever they are.
+      expect(await isIn(signIn, 'Sam', '203.0.113.201')).toBe(true)
+      // The new network has a few tries, not a fresh limit.
+      for (let i = 0; i < 3; i++) await signIn.check('Dev', 'a guess', `198.51.100.${i}`)
+      expect(await isIn(signIn, 'Dev', '198.51.100.9')).toBe(false)
+    }, 60_000)
+
+    it('from very many networks, guessing stops, but not at home or where the person was before', async () => {
+      const signIn = await twoPeople()
+      expect(await isIn(signIn, 'Dev', '198.51.100.1')).toBe(true)
+      expect(await isIn(signIn, 'Sam', '198.51.100.2')).toBe(true)
+      expect(await flood(signIn, 'Dev', manyNetworks)).toBe(400)
+
+      expect(await isIn(signIn, 'Dev', '192.0.2.50')).toBe(false)
+      expect(await isIn(signIn, 'Dev', '198.51.100.1')).toBe(true)
+      expect(await isIn(signIn, 'Dev', '192.168.1.20')).toBe(true)
+      // Signing in as oneself doesn't lift the limit on guessing at another.
+      expect(await isIn(signIn, 'Dev', '198.51.100.2')).toBe(false)
+    }, 60_000)
+
+    it('at a name nobody has, the limits are the same', async () => {
+      const signIn = await twoPeople()
+      expect(await flood(signIn, 'Nobody', oneNetwork)).toBe(100)
+    }, 60_000)
+
+    it('checks only so many passwords at once', async () => {
+      const signIn = await twoPeople()
+      const results = await Promise.all(manyNetworks.slice(0, 40).map((address) => signIn.check('Dev', 'wrong guess', address)))
+      const waits = results.map((r) => (r.ok ? -1 : r.retryAfter))
+      expect(waits.filter((wait) => wait === 0)).toHaveLength(20)
+      expect(waits.filter((wait) => wait === 5)).toHaveLength(20)
+      expect(await isIn(signIn, 'Dev', '192.0.2.50')).toBe(true)
+    }, 60_000)
+  })
+
+  it('still limits each address at home', async () => {
     const s = makeServer()
     await s.claim('Dev', 'correct horse')
     const signIn = new PasswordSignIn(s.deps.db)
-    const passwordHash = s.deps.db.select().from(users).get()!.passwordHash
-    s.deps.db.insert(users).values({ publicId: 'sam', name: 'Sam', role: 'member', passwordHash, createdAt: new Date() }).run()
-    expect((await signIn.check('Sam', 'correct horse', '198.51.100.1')).ok).toBe(true)
-    for (let i = 0; i < 100; i++) await signIn.check('Nobody', 'x', `203.0.113.${i % 250}`)
-    expect((await signIn.check('Dev', 'a guess', '198.51.100.1') as { retryAfter: number }).retryAfter).toBeGreaterThan(0)
-    expect((await signIn.check('Sam', 'correct horse', '198.51.100.1')).ok).toBe(true)
+    for (let i = 0; i < 10; i++) await signIn.check('Dev', 'a guess', '192.168.1.20')
+    expect((await signIn.check('Dev', 'correct horse', '192.168.1.20')).ok).toBe(false)
   }, 60_000)
 
   it('takes back the count of a correct sign-in', async () => {
