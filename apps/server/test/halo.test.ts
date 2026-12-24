@@ -200,6 +200,31 @@ describe('Halo account API', () => {
     expect(read).toBeLessThan(2 * 1024 * 1024)
   })
 
+  it('limits the subtitle files one member fetches through it, in number and time', async () => {
+    const { s, token, member } = await setup()
+    const signals: Array<AbortSignal | null | undefined> = []
+    const memberFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      signals.push(init?.signal)
+      return new Response('WEBVTT')
+    }) as typeof fetch
+    const halo = haloRoutes(s.deps, { memberFetch })
+    const peer = { incoming: { socket: { remoteAddress: '127.0.0.1', remotePort: 50000, remoteFamily: 'IPv4' } } }
+    const fetchFile = (bearer: string) =>
+      halo.request('http://lms.test/addon-proxy?url=https://subs.test/en.vtt', { headers: { host: 'lms.test', authorization: `Bearer ${bearer}` } }, peer)
+
+    const mine = await token()
+    for (let i = 0; i < 120; i++) expect((await fetchFile(mine)).status).toBe(200)
+    expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true)
+    const refused = await fetchFile(mine)
+    expect(refused.status).toBe(429)
+    expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0)
+    expect(signals).toHaveLength(120)
+
+    // Nobody else is held up by it.
+    const [owner] = s.deps.db.select().from(users).all().filter((user) => user.publicId !== member.id)
+    expect((await fetchFile(await token({ accountId: owner!.publicId }))).status).toBe(200)
+  })
+
   it("lists them in the owner's order, and marks one the owner keeps off Home", async () => {
     const { s, call, token, cookie } = await setup()
     const bearer = await token()

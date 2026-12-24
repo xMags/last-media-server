@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { and, asc, count, eq, isNull, lt, notInArray, sql } from 'drizzle-orm'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
+import { FixedWindowLimiter } from '../auth/rateLimit.js'
 import { type AppDeps, forwardedTrusted } from '../context.js'
 import { haloAddons, haloLibrary, haloSettings, haloWatchStates } from '../db/schema.js'
 import type { LinkRow } from '../links/service.js'
@@ -68,6 +69,8 @@ const addonUrlsSchema = z
 
 /** The largest answer read from an add-on, unpacked. Real ones are far smaller. */
 const MAX_ANSWER_BYTES = 4 * 1024 * 1024
+/** Files one member may fetch through /addon-proxy a minute. Halo's apps use it for a title's subtitles. */
+const PROXIED_FILES_PER_MINUTE = 120
 /** Manifests have a lower limit, because a member can have a whole list of them read at once. */
 const MAX_MANIFEST_BYTES = 1024 * 1024
 
@@ -177,6 +180,7 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
   const unlimitedFetch = options.memberFetch ?? guardedFetch
   const memberFetch = limitAnswers(unlimitedFetch, MAX_ANSWER_BYTES)
   const manifestFetch = limitAnswers(unlimitedFetch, MAX_MANIFEST_BYTES)
+  const proxiedFiles = new FixedWindowLimiter(PROXIED_FILES_PER_MINUTE, 60_000)
   // The files add-on, asked in process rather than over the network.
   const files = new Hono().route('/addon', addonRoutes(deps))
 
@@ -480,8 +484,18 @@ export function haloRoutes(deps: AppDeps, options: HaloRouteOptions = {}) {
   authed.get('/addon-proxy', async (c) => {
     const target = c.req.query('url')
     if (!target) return c.json({ error: 'url query param required' }, 400)
+
+    const member = c.get('haloUser').publicId
+    const retryAfter = proxiedFiles.retryAfter(member)
+    if (retryAfter > 0) {
+      c.header('Retry-After', String(retryAfter))
+      return c.json({ error: 'rate_limited', retryAfter }, 429)
+    }
+    proxiedFiles.hit(member)
+
     try {
-      return await memberFetch(target)
+      // The time limit covers the whole file, so one sent slowly on purpose can't hold a connection open.
+      return await memberFetch(target, { signal: AbortSignal.timeout(RESOLVE_TIMEOUT_MS) })
     } catch (err) {
       if (err instanceof ProxyTargetError) return c.json({ error: err.message }, 400)
       return c.json({ error: 'upstream fetch failed' }, 502)
