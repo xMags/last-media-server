@@ -36,7 +36,7 @@ import { VERSION } from '../version.js'
 /**
  * The Subsonic API with the OpenSubsonic additions, at /rest. Users sign in
  * with their name and a Subsonic key as the password (plain, `enc:` hex, or
- * md5 token + salt), or with any of their keys through `apiKey`.
+ * md5 token + salt), or with the key alone through `apiKey`.
  * Files are served as they are: no transcoding.
  */
 
@@ -215,7 +215,7 @@ export function subsonicRoutes(deps: AppDeps) {
     const name = p.get('u')
     if (apiKey) {
       if (name) throw ERR.conflict()
-      const found = resolveKey(db, apiKey, deps.now())
+      const found = resolveKey(db, apiKey, 'subsonic', deps.now())
       if (!found) throw ERR.apiKey()
       return found.user
     }
@@ -240,7 +240,7 @@ export function subsonicRoutes(deps: AppDeps) {
     }
     if (!matched || !user) throw ERR.auth()
     // Resolving the matched key marks it and its user active, as the other surfaces do.
-    resolveKey(db, matched, deps.now())
+    resolveKey(db, matched, 'subsonic', deps.now())
     return user
   }
 

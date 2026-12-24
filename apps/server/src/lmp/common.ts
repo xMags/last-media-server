@@ -26,7 +26,7 @@ export function bearerOf(c: Context): string {
 
 /** The signed-in person: their key, and the libraries they may see. */
 export function accountAuth(deps: Pick<AppDeps, 'db' | 'now'>, c: Context) {
-  const found = resolveKey(deps.db, bearerOf(c), deps.now())
+  const found = resolveKey(deps.db, bearerOf(c), 'lmp', deps.now())
   if (!found) throw new ApiError(401, 'unauthorized', 'Sign in again.')
   return { ...found, libIds: visibleLibraryIds(deps.db, found.user) }
 }

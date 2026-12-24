@@ -68,12 +68,35 @@ describe('access keys', () => {
     expect(list).toHaveLength(1)
     expect(JSON.stringify(list)).not.toContain(created.key)
 
-    expect(resolveKey(s.deps.db, created.key, new Date())?.user.name).toBe('Dev')
-    expect(resolveKey(s.deps.db, 'lms_' + 'x'.repeat(32), new Date())).toBeNull()
-    expect(resolveKey(s.deps.db, 'garbage', new Date())).toBeNull()
+    expect(resolveKey(s.deps.db, created.key, 'halo', new Date())?.user.name).toBe('Dev')
+    expect(resolveKey(s.deps.db, 'lms_' + 'x'.repeat(32), 'halo', new Date())).toBeNull()
+    expect(resolveKey(s.deps.db, 'garbage', 'halo', new Date())).toBeNull()
 
     expect((await s.request(`/api/keys/${created.id}`, { method: 'DELETE', cookie })).status).toBe(204)
-    expect(resolveKey(s.deps.db, created.key, new Date())).toBeNull()
+    expect(resolveKey(s.deps.db, created.key, 'halo', new Date())).toBeNull()
+  })
+
+  it('opens only the app a key was made for', async () => {
+    const s = makeServer()
+    const cookie = await s.claim()
+    const [owner] = await (await s.request('/api/users', { cookie })).json()
+    const opens = async (app: string) => {
+      const { key } = await (await s.request('/api/keys', { body: { userId: owner.id, label: app, app }, cookie })).json()
+      const headers = { authorization: `Bearer ${key}` }
+      const subsonic = await (await s.request(`/rest/ping?apiKey=${key}&f=json`)).json()
+      return {
+        halo: (await s.request(`/addon/${key}/manifest.json`)).status === 200,
+        provider: (await s.request('/v1/providers', { headers })).status === 200,
+        account: (await s.request('/v1/music/library', { headers })).status === 200,
+        playback: (await s.request('/player/v1/home', { headers })).status === 200,
+        subsonic: subsonic['subsonic-response'].status === 'ok',
+      }
+    }
+    const nothing = { halo: false, provider: false, account: false, playback: false, subsonic: false }
+    expect(await opens('halo')).toEqual({ ...nothing, halo: true })
+    expect(await opens('lmp')).toEqual({ ...nothing, provider: true, account: true, playback: true })
+    expect(await opens('subsonic')).toEqual({ ...nothing, subsonic: true })
+    expect(Object.values(await opens('any'))).toEqual([true, true, true, true, true])
   })
 
   it("removing a user removes that user's keys", async () => {
@@ -81,9 +104,9 @@ describe('access keys', () => {
     const cookie = await s.claim()
     const sam = await (await s.request('/api/users', { body: { name: 'Sam' }, cookie })).json()
     const { key } = await (await s.request('/api/keys', { body: { userId: sam.id, label: 'TV', app: 'any' }, cookie })).json()
-    expect(resolveKey(s.deps.db, key, new Date())).not.toBeNull()
+    expect(resolveKey(s.deps.db, key, 'halo', new Date())).not.toBeNull()
     await s.request(`/api/users/${sam.id}`, { method: 'DELETE', cookie })
-    expect(resolveKey(s.deps.db, key, new Date())).toBeNull()
+    expect(resolveKey(s.deps.db, key, 'halo', new Date())).toBeNull()
   })
 
   it('rejects unknown apps and users', async () => {

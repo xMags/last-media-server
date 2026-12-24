@@ -108,7 +108,7 @@ export function playerSignInRoutes(deps: AppDeps) {
 
   /** Signing out: the Player deletes the key it signed in with. Only a sign-in key can be deleted this way. */
   app.delete('/key', (c) => {
-    const found = resolveKey(db, bearer(c.req.header('authorization')), deps.now())
+    const found = resolveKey(db, bearer(c.req.header('authorization')), 'lmp', deps.now())
     if (!found) throw new ApiError(401, 'unauthorized', 'This key is not valid on this server.')
     if (!isPlayerSignInKey(found.key)) {
       throw new ApiError(403, 'not_a_sign_in_key', 'This key was made in the console. Remove it there.')

@@ -66,7 +66,7 @@ export function providerRoutes(deps: AppDeps) {
   const auth = (c: Context) => {
     const header = c.req.header('authorization')
     const bearer = header?.toLowerCase().startsWith('bearer ') ? header.slice(7).trim() : undefined
-    const found = resolveKey(db, bearer ?? c.req.query('access_token') ?? '', deps.now())
+    const found = resolveKey(db, bearer ?? c.req.query('access_token') ?? '', 'lmp', deps.now())
     if (!found) throw new ApiError(401, 'unauthorized', 'This key is not valid on this server.')
     return visibleLibraryIds(db, found.user)
   }

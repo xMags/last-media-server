@@ -144,7 +144,7 @@ export function accountRoutes(deps: AppDeps) {
 
   /** Signing out deletes the key the Player signed in with; a key made in the console stays. */
   app.post('/auth/logout', (c) => {
-    const found = resolveKey(db, bearerOf(c), deps.now())
+    const found = resolveKey(db, bearerOf(c), 'lmp', deps.now())
     if (found && isPlayerSignInKey(found.key)) db.delete(accessKeys).where(eq(accessKeys.id, found.key.id)).run()
     return c.json({ ok: true })
   })

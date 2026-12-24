@@ -56,7 +56,7 @@ export function playbackAddonRoutes(deps: AppDeps) {
   /** The Player sends the key as a header; its audio player can only put it in the address. */
   const requireKey = async (c: Context<AddonEnv>, next: Next) => {
     const presented = bearerOf(c) || c.req.query('access_token') || ''
-    const found = resolveKey(db, presented, deps.now())
+    const found = resolveKey(db, presented, 'lmp', deps.now())
     if (!found) throw new ApiError(401, 'unauthorized', 'This key is not valid on this server.')
 
     c.set('key', found.key)

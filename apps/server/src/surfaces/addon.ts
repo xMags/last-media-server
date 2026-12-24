@@ -108,7 +108,7 @@ export function addonRoutes(deps: AppDeps) {
 
   /** The key's user and the library ids they may see, or a 401. */
   const auth = (c: Context) => {
-    const found = resolveKey(db, c.req.param('key') ?? '', deps.now())
+    const found = resolveKey(db, c.req.param('key') ?? '', 'halo', deps.now())
     if (!found) return null
     return { user: found.user, key: found.key, libIds: visibleLibraryIds(db, found.user) }
   }
