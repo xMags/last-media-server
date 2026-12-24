@@ -3,17 +3,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from 'drizzle-orm'
 import { Hono, type Context } from 'hono'
-import { visibleLibraryIds } from '../auth/access.js'
+import { keyByPublicId, visibleLibraryIds } from '../auth/access.js'
 import { resolveKey } from '../auth/keys.js'
 import { getSetting } from '../config/settings.js'
 import { type AppDeps, forwardedTrusted } from '../context.js'
 import { episodes, libraries, mediaFiles, subtitles, titles } from '../db/schema.js'
 import { type ProbeInfo, audioTrackLabel, pictureLabel, qualityLabel } from '../library/probe.js'
 import { catalogExtraProblem } from '../links/service.js'
-import { linkToken } from '../media/signing.js'
+import { linkToken, verifyLinkToken } from '../media/signing.js'
 import { stillSourceFor } from '../media/stills.js'
 import { VERSION } from '../version.js'
-import { formatBytes, likePattern, linkName, publicOrigin, serverId } from './common.js'
+import { artworkBase, formatBytes, likePattern, linkName, publicOrigin, serverId } from './common.js'
 import { bingeGroup, episodesIn, hasEpisodeCopies } from './nextEpisode.js'
 
 /**
@@ -114,8 +114,19 @@ export function addonRoutes(deps: AppDeps) {
   }
   const unauthorized = (c: Context) => c.json({ err: 'This add-on address is no longer valid. Get a new one from your server.' }, 401)
 
-  /** Artwork addresses on this server, under the same key, for a title's pictures. */
-  const artFor = (c: Context, t: TitleRow) => (file: string) => `${publicOrigin(c, forwardedTrusted(c, deps))}/addon/${encodeURIComponent(c.req.param('key') ?? '')}/art/${t.publicId}/${file}`
+  /** Who may see a title's pictures: the key its signed address was made with, or the key itself in addresses made before those. */
+  const artAuth = (c: Context, titlePublicId: string) => {
+    const keyId = verifyLinkToken(deps.secret, 'a', titlePublicId, c.req.param('key') ?? '')
+    if (!keyId) return auth(c)
+    const found = keyByPublicId(db, keyId)
+    return found ? { ...found, libIds: visibleLibraryIds(db, found.user) } : null
+  }
+
+  /** Artwork addresses on this server for a title's pictures. */
+  const artFor = (c: Context, t: TitleRow, keyPublicId: string) => {
+    const base = artworkBase(deps.secret, publicOrigin(c, forwardedTrusted(c, deps)), t.publicId, keyPublicId)
+    return (file: string) => `${base}/${file}`
+  }
 
   /** Titles that have at least one file someone can play. */
   const playable = sql`exists (select 1 from ${mediaFiles} where ${mediaFiles.titleId} = ${titles.id} and ${mediaFiles.status} != 'ignored')`
@@ -218,7 +229,7 @@ export function addonRoutes(deps: AppDeps) {
     if (extra.genre) conds.push(sql`exists (select 1 from json_each(${titles.genres}) where value = ${extra.genre})`)
     const newestFirst = desc(lib.kind === 'shows' ? newestFileAt : titles.addedAt)
     const rows = db.select().from(titles).where(and(...conds)).orderBy(newestFirst, asc(titles.id)).limit(PAGE).offset(skip).all()
-    return c.json({ metas: rows.map((t) => metaPreview(t, artFor(c, t))) })
+    return c.json({ metas: rows.map((t) => metaPreview(t, artFor(c, t, a.key.publicId))) })
   }
   // The last path segment keeps its `.json`, so it is stripped here.
   app.get('/:key/catalog/:type/:file', (c) => catalog(c, c.req.param('file').replace(/\.json$/, ''), undefined))
@@ -249,7 +260,7 @@ export function addonRoutes(deps: AppDeps) {
     if (!id || id.season !== null || (type !== 'movie' && type !== 'series')) return c.json({ meta: null }, 404)
     const [t] = lookup(a.libIds, id, type)
     if (!t) return c.json({ meta: null }, 404)
-    const art = artFor(c, t)
+    const art = artFor(c, t, a.key.publicId)
     const meta: Record<string, unknown> = {
       ...metaPreview(t, art),
       background: art(t.background ? 'background.jpg' : 'frame-wide.jpg'),
@@ -403,7 +414,7 @@ export function addonRoutes(deps: AppDeps) {
    * can't be had, the app is sent to the catalogue's own address instead.
    */
   app.on(['GET', 'HEAD'], '/:key/art/:titleId/:file', async (c) => {
-    const a = auth(c)
+    const a = artAuth(c, c.req.param('titleId'))
     if (!a) return unauthorized(c)
     const t = a.libIds.length
       ? db.select().from(titles).where(and(eq(titles.publicId, c.req.param('titleId')), inArray(titles.libraryId, a.libIds))).get()

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Context } from 'hono'
+import { linkToken } from '../media/signing.js'
 
 /**
  * Origin the client used to reach us, for links we hand back. The forwarded
@@ -17,6 +18,14 @@ export function publicOrigin(c: Context, behindProxy: boolean): string {
 /** Stable, non-secret id for this server (so two servers can sit side by side in an app). */
 export function serverId(secret: Buffer): string {
   return createHash('sha256').update('server-id').update(secret).digest('hex').slice(0, 12)
+}
+
+/**
+ * Where a title's pictures are, for a file name to follow. Apps keep these addresses and
+ * pass them around, so they carry a signature tied to the key, never the key.
+ */
+export function artworkBase(secret: Buffer, origin: string, titlePublicId: string, keyPublicId: string): string {
+  return `${origin}/addon/${linkToken(secret, 'a', titlePublicId, keyPublicId)}/art/${titlePublicId}`
 }
 
 /** File names for link paths: safe characters only, extension kept. */

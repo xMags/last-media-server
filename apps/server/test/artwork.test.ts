@@ -63,11 +63,30 @@ describe('artwork for Halo', () => {
   it('hands Halo addresses on this server, and saves posters and backgrounds after a scan', async () => {
     const { s, key, films, artDir } = await setup()
     const { metas } = await (await s.request(`/addon/${key}/catalog/movie/lib-${films.id}.json`)).json()
-    expect(metas[0].poster).toMatch(new RegExp(`^http://lms\\.test/addon/${key}/art/[0-9A-Za-z]{16}/poster\\.jpg$`))
+    expect(metas[0].poster).toMatch(/^http:\/\/lms\.test\/addon\/[0-9A-Za-z]{16}\.[\w-]{32}\/art\/[0-9A-Za-z]{16}\/poster\.jpg$/)
     const { meta: detail } = await (await s.request(`/addon/${key}/meta/movie/tt7000001.json`)).json()
     expect(detail.background).toMatch(/\/art\/[0-9A-Za-z]{16}\/background\.jpg$/)
     await settle(artDir, 2)
     expect(fs.readdirSync(artDir)).toHaveLength(2)
+  })
+
+  it('signs picture addresses for one title, instead of putting the key in them', async () => {
+    const { s, key, films, cookie } = await setup()
+    const { metas } = await (await s.request(`/addon/${key}/catalog/movie/lib-${films.id}.json`)).json()
+    expect(JSON.stringify(metas)).not.toContain(key)
+
+    const poster = new URL(metas[0].poster).pathname
+    const [, , token, , titleId] = poster.split('/')
+    expect((await s.request(poster)).status).toBe(200)
+    // Addresses an app saved before they were signed still work.
+    expect((await s.request(poster.replace(token!, key))).status).toBe(200)
+    expect((await s.request(poster.replace(titleId!, '0000000000000000'))).status).toBe(401)
+    // The signature opens pictures and nothing else.
+    expect((await s.request(`/addon/${token}/manifest.json`)).status).toBe(401)
+
+    const [saved] = await (await s.request('/api/keys', { cookie })).json()
+    await s.request(`/api/keys/${saved.id}`, { method: 'DELETE', cookie })
+    expect((await s.request(poster)).status).toBe(401)
   })
 
   it('serves the saved picture with its real type, without asking the catalogue again', async () => {
@@ -106,10 +125,12 @@ describe('artwork for Halo', () => {
     const { s, key, films, cookie } = await setup()
     const { metas } = await (await s.request(`/addon/${key}/catalog/movie/lib-${films.id}.json`)).json()
     const poster = new URL(metas[0].poster).pathname
-    expect((await s.request(poster.replace(key, `lms_${'x'.repeat(32)}`))).status).toBe(401)
+    const token = poster.split('/')[2]!
+    expect((await s.request(poster.replace(token, `lms_${'x'.repeat(32)}`))).status).toBe(401)
+    expect((await s.request(poster.replace(token, `${token.slice(0, -1)}${token.endsWith('A') ? 'B' : 'A'}`))).status).toBe(401)
     const guest = await (await s.request('/api/users', { body: { name: 'Guest', allLibraries: false, libraryIds: [] }, cookie })).json()
     const other = (await (await s.request('/api/keys', { body: { userId: guest.id, label: 'x', app: 'halo' }, cookie })).json()).key
-    expect((await s.request(poster.replace(key, other))).status).toBe(404)
+    expect((await s.request(poster.replace(token, other))).status).toBe(404)
     expect((await s.request(poster.replace('poster.jpg', '..%2F..%2Fsecret.key'))).status).toBe(404)
   })
 })
